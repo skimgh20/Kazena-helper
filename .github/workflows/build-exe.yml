@@ -1,0 +1,106 @@
+# 카제나 헬퍼 — Windows EXE 빌드 워크플로
+#
+# 사용법
+#  1) v0.3.0 같은 태그를 푸시하면 Release 에 EXE 가 첨부됩니다.
+#     태그는 kazena_helper/__init__.py 의 __version__ 과 같아야 합니다 (CI 가 검사).
+#  2) Actions 탭에서 수동 실행(workflow_dispatch)하면 아티팩트만 만들어집니다.
+#
+# 참고: requirements.txt/pyproject.toml 이 없어서 setup-python 의 pip 캐시는 쓰지 않습니다.
+
+name: build-exe
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  test:
+    name: 단위 테스트
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Show Python / Tk version
+        run: |
+          python --version
+          python -c "import tkinter; print('tkinter', tkinter.TkVersion)"
+
+      - name: Check tag matches version (tag push only)
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          $version = python -c "from kazena_helper import __version__; print(__version__)"
+          if ("v$version" -ne "${{ github.ref_name }}") {
+            throw "태그 ${{ github.ref_name }} 와 kazena_helper.__version__ ($version) 가 다릅니다."
+          }
+          Write-Host "태그와 버전 일치: v$version"
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+  build:
+    name: EXE 빌드 (${{ github.ref_name }})
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "pyinstaller>=6.10"
+
+      - name: Build Kazena-Helper.exe
+        run: >
+          python -m PyInstaller
+          --noconfirm --clean
+          --onefile
+          --windowed
+          --noconsole
+          --name Kazena-Helper
+          main.py
+
+      - name: Verify executable
+        run: |
+          if (-not (Test-Path "dist/Kazena-Helper.exe")) {
+            throw "빌드 결과 dist/Kazena-Helper.exe 가 없습니다."
+          }
+          Get-Item "dist/Kazena-Helper.exe" | Format-List Name, Length, LastWriteTime
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kazena-Helper-windows
+          path: dist/Kazena-Helper.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload to GitHub Release (tag push only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Kazena-Helper.exe
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
