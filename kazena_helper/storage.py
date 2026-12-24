@@ -23,10 +23,10 @@ def save_json(path, obj):
             pass
         raise
     if os.path.exists(path):
+        bak_tmp = path + ".bak.tmp"
         try:
             with open(path, "rb") as src:
                 old = src.read()
-            bak_tmp = path + ".bak.tmp"
             with open(bak_tmp, "wb") as dst:
                 dst.write(old)
                 dst.flush()

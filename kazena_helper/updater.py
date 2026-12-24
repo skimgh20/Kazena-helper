@@ -291,15 +291,6 @@ def _download_once(release: ReleaseInfo, dest_dir: str, opener=None,
                 "다운로드 연결에 실패했어. 인터넷 연결을 확인해줘. "
                 f"(원인: {_error_detail(exc)} · 로그: {update_log_path()})"
             ) from exc
-        try:
-            out = os.fdopen(fd, "wb")
-            fd = None
-        except OSError as exc:
-            try:
-                response.close()
-            except Exception:
-                pass
-            raise _DownloadStorageError(dest, exc) from exc
         final_url = ""
         try:
             final_url = response.geturl() or ""
@@ -313,6 +304,15 @@ def _download_once(release: ReleaseInfo, dest_dir: str, opener=None,
             raise UpdateError(
                 "다운로드 주소가 이상한 곳으로 연결돼서 중단했어. "
                 f"(로그: {update_log_path()})")
+        try:
+            out = os.fdopen(fd, "wb")
+            fd = None
+        except OSError as exc:
+            try:
+                response.close()
+            except Exception:
+                pass
+            raise _DownloadStorageError(dest, exc) from exc
         hasher = hashlib.sha256()
         with response, out:
             while True:

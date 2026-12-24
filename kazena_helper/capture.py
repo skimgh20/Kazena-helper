@@ -5,6 +5,7 @@ Windows가 아닌 환경에서는 CaptureError로 솔직히 안내한다.
 """
 
 import os
+import re
 import struct
 import sys
 
@@ -24,23 +25,48 @@ def is_windows():
     return sys.platform.startswith("win")
 
 
-def pick_window(windows):
-    """[(hwnd, 제목), ...]에서 미러링 창을 고른다. 없으면 None.
+def _window_info(entry):
+    """(hwnd, 제목[, 클래스, 너비, 높이])를 dict로 정규화한다."""
+    hwnd, title = entry[0], entry[1]
+    cls = entry[2] if len(entry) > 2 else ""
+    width = entry[3] if len(entry) > 3 else 0
+    height = entry[4] if len(entry) > 4 else 0
+    return {"hwnd": hwnd, "title": title, "cls": cls,
+            "area": max(width, 0) * max(height, 0)}
 
-    순수 함수라 테스트 가능. 제목에 힌트가 들어간 창 중
-    헬퍼가 붙인 제목을 우선한다.
+
+def pick_window(windows):
+    """창 목록에서 미러링 창을 고른다. 없으면 None. (hwnd, 제목) 반환.
+
+    순수 함수라 테스트 가능. 우선순위:
+    1) 헬퍼가 붙인 제목
+    2) SDL 창(scrcpy 미러링 창 클래스 SDL_app) 중 가장 큰 것
+    3) 기기 모델명 제목(SM-S942N 형태) 중 가장 큰 것
+    콘솔 창(ConsoleWindowClass, 제목 'scrcpy - 모델명')은 제외한다.
     """
-    exact = [w for w in windows if w[1] == MIRROR_WINDOW_TITLE]
-    if exact:
-        return exact[0]
-    # 브라우저 탭/탐색기 폴더 제목에 scrcpy가 들어간 경우를 미러링 창으로 오인하지 않는다.
+    infos = [_window_info(w) for w in windows]
+    # 브라우저 탭/탐색기 폴더 제목에 scrcpy가 들어간 경우 오인 방지
     excluded = ("chrome", "edge", "firefox", "파일 탐색기", "github")
-    for hwnd, title in windows:
-        lowered = title.lower()
-        if any(word in lowered for word in excluded):
-            continue
-        if lowered.startswith("scrcpy") or "카제나 미러링" in title:
-            return (hwnd, title)
+    infos = [
+        i for i in infos
+        if i["cls"] != "ConsoleWindowClass"
+        and not any(word in i["title"].lower() for word in excluded)
+    ]
+    exact = [i for i in infos if i["title"] == MIRROR_WINDOW_TITLE]
+    if exact:
+        return (exact[0]["hwnd"], exact[0]["title"])
+    sdl = [i for i in infos if i["cls"] == "SDL_app"]
+    if sdl:
+        best = max(sdl, key=lambda i: i["area"])
+        return (best["hwnd"], best["title"])
+    model = [i for i in infos
+             if re.fullmatch(r"[A-Z]{2}-[A-Z0-9]{4,}", i["title"].strip())]
+    if model:
+        best = max(model, key=lambda i: i["area"])
+        return (best["hwnd"], best["title"])
+    for i in infos:
+        if "카제나 미러링" in i["title"]:
+            return (i["hwnd"], i["title"])
     return None
 
 
@@ -70,6 +96,8 @@ def _user32():
     user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
     user32.GetWindowTextW.restype = ctypes.c_int
     user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.restype = ctypes.c_int
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     user32.GetSystemMetrics.restype = ctypes.c_int
     user32.GetSystemMetrics.argtypes = [ctypes.c_int]
     gdi32.CreateCompatibleDC.restype = wintypes.HDC
@@ -116,7 +144,7 @@ def set_dpi_awareness():
 
 
 def list_windows():
-    """보이는 창 목록 [(hwnd, 제목)]. Windows 전용."""
+    """보이는 창 목록 [(hwnd, 제목, 클래스, 너비, 높이)]. Windows 전용."""
     user32 = _user32()
     import ctypes
     from ctypes import wintypes
@@ -133,8 +161,16 @@ def list_windows():
         buf = ctypes.create_unicode_buffer(length + 1)
         user32.GetWindowTextW(hwnd, buf, length + 1)
         title = buf.value.strip()
-        if title:
-            found.append((int(hwnd), title))
+        if not title:
+            return True
+        cls_buf = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, cls_buf, 256)
+        rect = wintypes.RECT()
+        width = height = 0
+        if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            width = rect.right - rect.left
+            height = rect.bottom - rect.top
+        found.append((int(hwnd), title, cls_buf.value, width, height))
         return True
 
     user32.EnumWindows(callback, 0)
@@ -270,8 +306,8 @@ def capture_mirror_window():
     found = find_mirror_window()
     if found is None:
         raise CaptureError(
-            "미러링 창을 못 찾았어. 일정·쿠폰 탭의 '미러링 실행'으로 scrcpy를 켜거나, "
-            "전체 화면 캡처를 써줘. (직접 켠 scrcpy는 창 제목이 기기 모델명이라 못 찾을 수 있어)"
+            "미러링 창을 못 찾았어. scrcpy 미러링 창(기기 모델명 제목)이 떠 있는지 확인하거나, "
+            "일정·쿠폰 탭의 '미러링 실행'으로 켜줘. 전체 화면 캡처도 쓸 수 있어."
         )
     hwnd, _title = found
     left, top, width, height = _window_rect(user32, hwnd)

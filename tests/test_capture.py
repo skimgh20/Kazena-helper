@@ -86,8 +86,9 @@ class CapturePickTest(unittest.TestCase):
         self.assertEqual(capture.pick_window(windows)[0], 2)
 
     def test_pick_hint(self):
+        # 'scrcpy - ...'는 콘솔 창일 수 있어 제외, 모델명 제목 창을 고른다
         windows = [(1, "메모장"), (2, "SM-S931N"), (3, "scrcpy - 폰")]
-        self.assertEqual(capture.pick_window(windows)[0], 3)
+        self.assertEqual(capture.pick_window(windows)[0], 2)
 
     def test_pick_none(self):
         self.assertIsNone(capture.pick_window([(1, "메모장"), (2, "카카오톡")]))

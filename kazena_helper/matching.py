@@ -71,6 +71,11 @@ def match_names(text, names):
              for m in re.finditer(
                  r"(?<![가-힣])" + re.escape(needle) + r"(?![가-힣])", raw
              ):
+                 # '구원\n의 빛'처럼 줄바꿈 뒤 조사가 이어지면 구의 일부다.
+                 rest = raw[m.end():].lstrip()
+                 if re.match(r"(의|을|를|이|가|은|는|에|와|과|도|만|로|으로)"
+                             r"(?![가-힣])", rest):
+                     continue
                  cand = len(normalize(raw[: m.start()]))
                  if not overlaps(cand, cand + len(needle)):
                      pos = cand
@@ -226,11 +231,19 @@ def rank_choices(text, owned=(), card_info=None):
     top = choices[0]
     if not top["known"] or top["score"] <= 0:
         if top["known"] and top["score"] < 0:
-            note = (
-                f"찾은 선택지 중 근거가 있는 건 {top['name']}뿐인데 "
-                "세이브 데이터 제거 추천이라 고르라고 권할 수 없어. "
-                "다른 선택지가 있으면 그쪽을 봐줘."
-            )
+            tied = [c for c in choices if c["score"] == top["score"]]
+            names = ", ".join(c["name"] for c in tied)
+            if top["kind"] == "카드":
+                note = (
+                    f"찾은 선택지 중 근거가 있는 건 {names}인데 "
+                    "세이브 데이터 제거 추천이라 고르라고 권할 수 없어. "
+                    "다른 선택지가 있으면 그쪽을 봐줘."
+                )
+            else:
+                note = (
+                    f"{names} 전부 리세 고민 판정이라 정착을 권할 수 없어. "
+                    "특별 구조 요청이면 서버 초기화 후 다시 뽑는 쪽을 봐줘."
+                )
         else:
             note = "찾은 이름은 있지만 추천 근거 데이터가 없어서 1순위를 정할 수 없어 (미확인)."
         return {"choices": choices, "pick": None, "note": note}

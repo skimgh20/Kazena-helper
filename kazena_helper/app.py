@@ -455,7 +455,7 @@ class KazenaHelper(tk.Tk):
         self.capture_result.pack(fill="both", expand=True, padx=8, pady=(0, 8))
         self._fill_text(self.capture_result, [
             "사용법:",
-            "1. 📅 일정 탭에서 미러링 실행 (창 제목이 고정돼야 찾을 수 있어)",
+            "1. scrcpy 미러링 창 띄우기 (직접 켠 것도 모델명 제목으로 찾아)",
             "2. 선택지가 뜬 화면에서 '미러링 창 캡처'",
             "3. 필요하면 드래그로 영역 좁히고 '인식해서 1순위 정하기'",
             "",
