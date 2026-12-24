@@ -43,10 +43,15 @@ class KazenaHelper(tk.Tk):
         self.title(f"카제나 헬퍼 v{__version__}")
         self.settings_file = settings_path()
         self.settings = storage.load_json(self.settings_file, {})
-        self.owned = set(self.settings.get("owned", [])) & set(data.ALL_COMBATANTS)
+        raw_owned = self.settings.get("owned", [])
+        if not isinstance(raw_owned, list):
+            raw_owned = []
+        self.owned = {n for n in raw_owned if isinstance(n, str)} & set(data.ALL_COMBATANTS)
         self.owned_vars = {}
 
-        geometry = self.settings.get("geometry") or "560x720"
+        geometry = self.settings.get("geometry")
+        if not isinstance(geometry, str) or not geometry:
+            geometry = "560x720"
         try:
             self.geometry(geometry)
         except tk.TclError:
@@ -111,7 +116,7 @@ class KazenaHelper(tk.Tk):
                 "owned": sorted(self.owned),
                 "topmost": self.topmost_var.get(),
                 "geometry": self.geometry(),
-                "scrcpy_path": getattr(self, "scrcpy_var", tk.StringVar()).get(),
+                "scrcpy_path": self.scrcpy_var.get() if hasattr(self, "scrcpy_var") else "",
                 "tab": self.notebook.index("current") if hasattr(self, "notebook") else 0,
             }
         )
@@ -433,7 +438,7 @@ class KazenaHelper(tk.Tk):
         manual = ttk.LabelFrame(frame, text="수동 입력 (OCR이 안 될 때)")
         manual.pack(fill="x", padx=8, pady=4)
         ttk.Label(
-            manual, text="화면에 뜬 선택지 이름을 적어줘. 예: 베로니카 휴고 / 숨 고르기 속사탄",
+            manual, text="화면에 뜬 선택지 이름을 적어줘. 예: 베로니카 휴고 / 숨돌리기 속사탄",
             font=("맑은 고딕", 8), foreground="#666666",
         ).pack(anchor="w", padx=6, pady=(4, 0))
         manual_row = ttk.Frame(manual)
@@ -593,6 +598,7 @@ class KazenaHelper(tk.Tk):
                     payload,
                     "",
                     "수동 입력 칸에 선택지 이름을 적으면 바로 판정해줄게.",
+                    "카드 이름이 헷갈리면 🃏 카드 탭에서 전투원별 카드를 확인해줘.",
                 ])
                 return
             self.capture_status.configure(text=f"인식 완료 ({engine}).")
@@ -653,7 +659,7 @@ class KazenaHelper(tk.Tk):
 
         body = ttk.Frame(frame)
         body.pack(fill="both", expand=True, padx=8, pady=6)
-        self.card_listbox = tk.Listbox(body, font=FONT, width=16, exportselection=False)
+        self.card_listbox = tk.Listbox(body, font=FONT, width=18, exportselection=False)
         scroll = ttk.Scrollbar(body, orient="vertical", command=self.card_listbox.yview)
         self.card_listbox.configure(yscrollcommand=scroll.set)
         for name in data.ALL_COMBATANTS:
@@ -697,10 +703,10 @@ class KazenaHelper(tk.Tk):
             for card_name in info["cards"]:
                 tag = cards.CARD_INFO.get(card_name, {}).get("tag")
                 lines.append(f"· {card_name}" + (f" — {tag}" if tag else ""))
-            lines.append("※ 전체 고유 카드 목록 전수는 미확인. 본문에서 확인된 것만 적었어.")
+            lines.append("※ 전체 카드 전수는 미확인. 확인된 기본·고유 카드만 적었어.")
             lines.append("")
         lines.append("[번뜩임 BEST]")
-        lines.append(info.get("best") or "슬롯별 BEST 세부 미확인 (원본 페이지에서 텍스트로 확인 안 됨)")
+        lines.append(info.get("best") or "슬롯별 BEST는 원본 페이지에 있지만 세부 선택지가 이미지 UI라 앱에는 안 실었어. 출처 링크에서 확인해줘.")
         lines.append("BEST는 같은 슬롯 카드 중 가장 좋은 선택이라는 뜻이고, 파티와 AP에 따라 달라져.")
         lines.append("")
         lines.append("[세이브 데이터 추천]")
@@ -736,7 +742,8 @@ class KazenaHelper(tk.Tk):
 
         box = ttk.LabelFrame(frame, text="scrcpy 미러링 (화면만 띄움, 조작 없음)")
         box.pack(fill="x", padx=8, pady=8)
-        self.scrcpy_var = tk.StringVar(value=self.settings.get("scrcpy_path", ""))
+        raw_scrcpy = self.settings.get("scrcpy_path", "")
+        self.scrcpy_var = tk.StringVar(value=raw_scrcpy if isinstance(raw_scrcpy, str) else "")
         ttk.Entry(box, textvariable=self.scrcpy_var).pack(
             side="left", fill="x", expand=True, padx=6, pady=6
         )
@@ -775,15 +782,20 @@ class KazenaHelper(tk.Tk):
         try:
             # 미러링만 한다. --no-control 로 PC에서 폰 조작을 끈다.
             # 창 제목을 고정해야 화면 인식 탭이 미러링 창을 찾을 수 있다.
+            popen_kwargs = {"cwd": os.path.dirname(path)}
+            if os.name == "nt":
+                popen_kwargs["creationflags"] = getattr(
+                    subprocess, "CREATE_NO_WINDOW", 0)
             subprocess.Popen(
                 [path, "--no-control", "--window-title", capture.MIRROR_WINDOW_TITLE],
-                cwd=os.path.dirname(path),
+                **popen_kwargs,
             )
         except OSError as exc:
             messagebox.showerror("카제나 헬퍼", f"scrcpy 실행 실패: {exc}")
 
 
 def main():
+    capture.set_dpi_awareness()  # Tk 창 만들기 전에 (배율 좌표 어긋남 방지)
     app = KazenaHelper()
     app.mainloop()
 

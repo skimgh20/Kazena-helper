@@ -46,6 +46,7 @@ def match_names(text, names):
     haystack = normalize(text)
     if not haystack:
         return []
+    raw = str(text or "")
     results = []
     seen = set()
     occupied = []  # 이미 매칭된 구간 (시작, 끝). 겹치는 매칭은 오탐으로 본다.
@@ -55,33 +56,49 @@ def match_names(text, names):
 
     # 긴 이름 먼저 찾아야 '진혼의 탄환 : 종언' 같은 긴 이름이 짧은 이름에 안 먹힌다.
     # 예: '베로니카' 안의 '로니카'가 '아니카' 오인식으로 딸려 나오는 것을 막는다.
-    for name in sorted(names, key=len, reverse=True):
-        needle = normalize(name)
-        if not needle or name in seen:
-            continue
-        pos = haystack.find(needle)
-        while pos >= 0 and overlaps(pos, pos + len(needle)):
-            pos = haystack.find(needle, pos + 1)
-        if pos >= 0:
-            results.append({"name": name, "matched": needle, "exact": True, "pos": pos})
-            occupied.append((pos, pos + len(needle)))
-            seen.add(name)
-            continue
-        if len(needle) >= 4:
-            best = None
-            for start in range(0, len(haystack) - len(needle) + 1):
-                if overlaps(start, start + len(needle)):
-                    continue
-                window = haystack[start:start + len(needle)]
-                if edit_distance(window, needle, limit=1) <= 1:
-                    best = (start, window)
-                    break
-            if best is not None:
-                results.append(
-                    {"name": name, "matched": best[1], "exact": False, "pos": best[0]}
-                )
-                occupied.append((best[0], best[0] + len(needle)))
-                seen.add(name)
+    ordered = sorted(names, key=len, reverse=True)
+    # 정확 매칭을 전부 먼저 한다. 안 그러면 '흑운 오의 : 참' 퍼지가
+    # '흑운 오의 : 잔' 정확 매칭 자리를 먼저 차지해 버린다.
+    for pass_fuzzy in (False, True):
+     for name in ordered:
+         needle = normalize(name)
+         if not needle or name in seen:
+             continue
+         if len(needle) <= 2:
+             # '플레이' 속 '레이', '그린' 속 '린' 같은 부분 문자열 오탐 방지:
+             # 앞뒤가 한글이 아닌 자리(단어 경계)에서만 인정한다.
+             pos = -1
+             for m in re.finditer(
+                 r"(?<![가-힣])" + re.escape(needle) + r"(?![가-힣])", raw
+             ):
+                 cand = len(normalize(raw[: m.start()]))
+                 if not overlaps(cand, cand + len(needle)):
+                     pos = cand
+                     break
+         else:
+             pos = haystack.find(needle)
+             while pos >= 0 and overlaps(pos, pos + len(needle)):
+                 pos = haystack.find(needle, pos + 1)
+         if pos >= 0:
+             results.append({"name": name, "matched": needle, "exact": True, "pos": pos})
+             occupied.append((pos, pos + len(needle)))
+             seen.add(name)
+             continue
+         if pass_fuzzy and len(needle) >= 4:
+             best = None
+             for start in range(0, len(haystack) - len(needle) + 1):
+                 if overlaps(start, start + len(needle)):
+                     continue
+                 window = haystack[start:start + len(needle)]
+                 if edit_distance(window, needle, limit=1) <= 1:
+                     best = (start, window)
+                     break
+             if best is not None:
+                 results.append(
+                     {"name": name, "matched": best[1], "exact": False, "pos": best[0]}
+                 )
+                 occupied.append((best[0], best[0] + len(needle)))
+                 seen.add(name)
     results.sort(key=lambda r: (r["pos"], -len(r["name"])))
     return results
 
@@ -92,7 +109,7 @@ def _combatant_choice(match, owned):
     reasons = []
     tier = data.TIER.get(name)
     if tier:
-        score += {"S+": 60, "S": 48, "A+": 36}[tier]
+        score += {"S+": 60, "S": 48, "A+": 36}.get(tier, 24)
         reasons.append(f"티어 {tier} (2026-12 갤러리 종합)")
     else:
         reasons.append("티어 미확인")
@@ -170,7 +187,14 @@ def rank_choices(text, owned=(), card_info=None):
     owned = set(owned)
     card_info = card_info or {}
     combatant_matches = match_names(text, data.ALL_COMBATANTS)
-    card_matches = match_names(text, list(card_info.keys()))
+    # 구 표기 별칭(예: 숨 고르기)도 정식 이름으로 판정한다.
+    from . import cards as _cards
+
+    alias_of = {a: c for a, c in _cards.CARD_ALIASES.items() if c in card_info}
+    card_matches = match_names(text, list(card_info.keys()) + list(alias_of.keys()))
+    for m in card_matches:
+        if m["name"] in alias_of:
+            m["name"] = alias_of[m["name"]]
     # 카드 이름과 전투원 이름이 같은 구간에서 겹치면 긴 쪽만 남긴다(중복 선택지 방지).
     def _span(m):
         return (m["pos"], m["pos"] + len(normalize(m["name"])))
@@ -181,6 +205,14 @@ def rank_choices(text, owned=(), card_info=None):
             continue
         kept_cards.append(cm)
     card_matches = kept_cards
+    seen_cards = set()
+    deduped = []
+    for cm in card_matches:
+        if cm["name"] in seen_cards:
+            continue
+        seen_cards.add(cm["name"])
+        deduped.append(cm)
+    card_matches = deduped
     choices = [_combatant_choice(m, owned) for m in combatant_matches]
     choices += [_card_choice(m, card_info) for m in card_matches]
     choices.sort(key=lambda c: (-c["score"], c["name"]))
@@ -193,18 +225,29 @@ def rank_choices(text, owned=(), card_info=None):
         }
     top = choices[0]
     if not top["known"] or top["score"] <= 0:
-        return {
-            "choices": choices,
-            "pick": None,
-            "note": "찾은 이름은 있지만 추천 근거 데이터가 없어서 1순위를 정할 수 없어 (미확인).",
-        }
+        if top["known"] and top["score"] < 0:
+            note = (
+                f"찾은 선택지 중 근거가 있는 건 {top['name']}뿐인데 "
+                "세이브 데이터 제거 추천이라 고르라고 권할 수 없어. "
+                "다른 선택지가 있으면 그쪽을 봐줘."
+            )
+        else:
+            note = "찾은 이름은 있지만 추천 근거 데이터가 없어서 1순위를 정할 수 없어 (미확인)."
+        return {"choices": choices, "pick": None, "note": note}
     tied = [c for c in choices if c["score"] == top["score"]]
     if len(tied) > 1:
         names = ", ".join(c["name"] for c in tied)
+        hints = []
+        for c in tied:
+            if c["kind"] == "전투원" and c["name"] in data.JOB_OF:
+                job = data.JOB_OF[c["name"]]
+                hints.append(f"{c['name']}={data.JOB_ROLE[job]}")
+        hint_text = (" 차선 기준: " + ", ".join(hints) +
+                     " — 지금 파티에 부족한 역할을 골라줘.") if hints else ""
         return {
             "choices": choices,
             "pick": None,
-            "note": f"{names} 점수가 같아 하나로 못 정했어. 파티·AP 상황을 보고 골라줘.",
+            "note": f"{names} 점수가 같아 하나로 못 정했어. 파티·AP 상황을 보고 골라줘.{hint_text}",
         }
     return {
         "choices": choices,

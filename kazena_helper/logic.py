@@ -14,7 +14,7 @@ def combo_status(combo, owned):
                 filled_alt = alt
                 break
         if filled_alt is None:
-            missing = missing + ["서포터 1명 (" + "/".join(combo["alternatives"]) + " 중)"]
+            missing = missing + ["마지막 1자리 (" + "/".join(combo["alternatives"]) + " 중 1명)"]
     if not missing:
         return ("완성", [], filled_alt)
     if len(missing) == 1:

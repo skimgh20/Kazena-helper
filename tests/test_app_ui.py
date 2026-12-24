@@ -90,7 +90,7 @@ class AppUiTest(unittest.TestCase):
         self.app.card_listbox.selection_set(idx)
         self.app._show_card_detail()
         text = self.app.card_detail.get("1.0", "end")
-        self.assertIn("숨 고르기", text)
+        self.assertIn("숨돌리기", text)
         self.assertIn("파티와 AP", text)
         self.assertIn("kazena.co.kr", text)
 

@@ -23,7 +23,7 @@ def parse_ocr_output(raw):
     """OCR 출력 정리: 빈 줄 제거, 줄 단위 텍스트 반환."""
     if raw is None:
         return ""
-    lines = [line.strip() for line in str(raw).replace("\r\n", "\n").split("\n")]
+    lines = [line.strip() for line in str(raw).lstrip("\ufeff").replace("\r\n", "\n").split("\n")]
     return "\n".join(line for line in lines if line)
 
 

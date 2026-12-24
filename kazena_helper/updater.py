@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 import re
@@ -79,6 +80,7 @@ class ReleaseInfo:
     version: str             # 예: "0.3.0"
     asset_url: str           # EXE 다운로드 주소
     asset_size: int = 0      # 바이트 (모르면 0)
+    asset_digest: str = ""   # "sha256:<hex>" (API가 주면 검증)
     html_url: str = ""       # 릴리스 페이지
 
 
@@ -154,11 +156,15 @@ def _release_from_payload(payload) -> Optional[ReleaseInfo]:
             size = int(asset.get("size") or 0)
         except (TypeError, ValueError):
             size = 0
+        digest = str(asset.get("digest") or "")
+        if not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest):
+            digest = ""
         return ReleaseInfo(
             tag=tag,
             version=tag.lstrip("vV"),
             asset_url=url,
             asset_size=size,
+            asset_digest=digest.lower(),
             html_url=str(payload.get("html_url") or RELEASES_URL),
         )
     return None
@@ -294,6 +300,20 @@ def _download_once(release: ReleaseInfo, dest_dir: str, opener=None,
             except Exception:
                 pass
             raise _DownloadStorageError(dest, exc) from exc
+        final_url = ""
+        try:
+            final_url = response.geturl() or ""
+        except Exception:
+            final_url = ""
+        if final_url and not _is_allowed_url(final_url):
+            try:
+                response.close()
+            except Exception:
+                pass
+            raise UpdateError(
+                "다운로드 주소가 이상한 곳으로 연결돼서 중단했어. "
+                f"(로그: {update_log_path()})")
+        hasher = hashlib.sha256()
         with response, out:
             while True:
                 try:
@@ -305,6 +325,7 @@ def _download_once(release: ReleaseInfo, dest_dir: str, opener=None,
                         f"로그: {update_log_path()})") from exc
                 if not chunk:
                     break
+                hasher.update(chunk)
                 try:
                     out.write(chunk)
                 except OSError as exc:
@@ -338,6 +359,13 @@ def _download_once(release: ReleaseInfo, dest_dir: str, opener=None,
         raise UpdateError(
             "받은 파일을 확인할 수 없어서 중단했어. "
             f"(원인: {_error_detail(exc)} · 로그: {update_log_path()})") from exc
+    if release.asset_digest:
+        expected = release.asset_digest.split(":", 1)[1]
+        if hasher.hexdigest() != expected:
+            _remove_quietly(dest)
+            raise UpdateError(
+                "받은 파일이 릴리스 해시와 달라서 중단했어. 다시 눌러줘. "
+                f"(로그: {update_log_path()})")
     if magic != b"MZ":
         _remove_quietly(dest)
         raise UpdateError(

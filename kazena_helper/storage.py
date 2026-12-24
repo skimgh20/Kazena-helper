@@ -11,10 +11,17 @@ import os
 def save_json(path, obj):
     """원자적 저장 + .bak 백업. 성공하면 True."""
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(obj, f, ensure_ascii=False, indent=1)
-        f.flush()
-        os.fsync(f.fileno())
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(obj, f, ensure_ascii=False, indent=1)
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     if os.path.exists(path):
         try:
             with open(path, "rb") as src:
@@ -26,8 +33,18 @@ def save_json(path, obj):
                 os.fsync(dst.fileno())
             os.replace(bak_tmp, path + ".bak")
         except OSError:
+            try:
+                os.unlink(bak_tmp)
+            except OSError:
+                pass
+    try:
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
             pass
-    os.replace(tmp, path)
+        raise
     return True
 
 

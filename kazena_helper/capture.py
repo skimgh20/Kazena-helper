@@ -92,16 +92,27 @@ def _user32():
         wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,
         ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT,
     ]
-    # 디스플레이 배율(125%/150%)에서 좌표가 가상화돼 캡처 크기가 어긋나지 않게 한다.
-    # 이미 DPI 인식이 설정된 프로세스에서는 실패할 수 있는데, 그 경우 그대로 진행한다.
+    return user32
+
+
+_DPI_SET = False
+
+
+def set_dpi_awareness():
+    """Tk 창을 만들기 전에 불러야 배율(125%/150%)에서 좌표가 안 어긋난다."""
+    global _DPI_SET
+    if _DPI_SET or not is_windows():
+        return
+    _DPI_SET = True
+    import ctypes
+
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(2)  # PROCESS_PER_MONITOR_DPI_AWARE
     except Exception:
         try:
-            user32.SetProcessDPIAware()
+            ctypes.windll.user32.SetProcessDPIAware()
         except Exception:
             pass
-    return user32
 
 
 def list_windows():
@@ -175,14 +186,19 @@ def _capture_rect_to_bmp(left, top, width, height, hwnd=None):
         raise CaptureError("캡처용 비트맵을 만들지 못했어.")
     old = gdi32.SelectObject(mem_dc, bitmap)
     try:
+        def _blit():
+            return bool(
+                gdi32.BitBlt(mem_dc, 0, 0, width, height, screen_dc, left, top, 0x00CC0020)
+            )
+
         ok = False
+        used_print_window = False
         if hwnd:
             # PW_RENDERFULLCONTENT(2): 가려진 창도 내용까지 그린다.
             ok = bool(user32.PrintWindow(hwnd, mem_dc, 2))
+            used_print_window = ok
         if not ok:
-            ok = bool(
-                gdi32.BitBlt(mem_dc, 0, 0, width, height, screen_dc, left, top, 0x00CC0020)
-            )
+            ok = _blit()
         if not ok:
             raise CaptureError("캡처에 실패했어. 미러링 창이 떠 있는지 확인해줘.")
 
@@ -210,20 +226,35 @@ def _capture_rect_to_bmp(left, top, width, height, hwnd=None):
         header.biCompression = 0  # BI_RGB
         row_stride = width * 4
         pixels = ctypes.create_string_buffer(row_stride * height)
-        lines = gdi32.GetDIBits(
-            mem_dc, bitmap, 0, height, pixels, ctypes.byref(header), 0
-        )
-        if lines != height:
-            raise CaptureError("캡처 픽셀을 전부 읽지 못했어.")
+        def _read_pixels():
+            lines = gdi32.GetDIBits(
+                mem_dc, bitmap, 0, height, pixels, ctypes.byref(header), 0
+            )
+            if lines != height:
+                raise CaptureError("캡처 픽셀을 전부 읽지 못했어.")
+            return pixels.raw
+
+        raw_pixels = _read_pixels()
+        if used_print_window and not any(raw_pixels[::997]):
+            # PrintWindow가 성공했다고 하면서 검게 나오는 경우(scrcpy SDL2 등)
+            # 화면에서 직접 복사하는 BitBlt로 다시 시도한다.
+            if _blit():
+                raw_pixels = _read_pixels()
+            if not any(raw_pixels[::997]):
+                raise CaptureError(
+                    "미러링 창이 검게 캡처돼. 창이 최소화됐으면 펼치고, "
+                    "그래도 안 되면 전체 화면 캡처를 써줘. "
+                    "(scrcpy를 --render-driver=software 로 켜면 나아질 수 있어)"
+                )
         file_header_size = 14
         info_size = ctypes.sizeof(BitmapInfoHeader)
         offset = file_header_size + info_size
-        file_size = offset + len(pixels.raw)
+        file_size = offset + len(raw_pixels)
         bmp = (
             b"BM"
             + struct.pack("<IHHI", file_size, 0, 0, offset)
             + bytes(header)
-            + pixels.raw
+            + raw_pixels
         )
         return bmp
     finally:
