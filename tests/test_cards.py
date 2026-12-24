@@ -1,0 +1,49 @@
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from kazena_helper import cards, data, matching
+
+
+class CardsDataTest(unittest.TestCase):
+    def test_covered_combatants_exist(self):
+        for name in cards.COMBATANT_CARDS:
+            self.assertIn(name, data.JOB_OF, name)
+
+    def test_every_entry_has_source(self):
+        for name, info in cards.COMBATANT_CARDS.items():
+            self.assertTrue(info["source"].startswith("https://kazena.co.kr/"), name)
+            self.assertTrue(info["updated"], name)
+
+    def test_card_info_owners_match(self):
+        for card_name, info in cards.CARD_INFO.items():
+            self.assertIn(info["owner"], cards.COMBATANT_CARDS, card_name)
+            self.assertIn(
+                card_name, cards.COMBATANT_CARDS[info["owner"]]["cards"], card_name
+            )
+
+    def test_tags_only_known_values(self):
+        for card_name, info in cards.CARD_INFO.items():
+            self.assertIn(info["tag"], (None, "복제 추천", "제거 추천", "핵심"), card_name)
+
+    def test_veronica_save_data_tags(self):
+        self.assertEqual(cards.CARD_INFO["숨 고르기"]["tag"], "복제 추천")
+        self.assertEqual(cards.CARD_INFO["속사탄"]["tag"], "제거 추천")
+
+    def test_card_choice_ranking_with_real_data(self):
+        result = matching.rank_choices(
+            "숨 고르기 속사탄", card_info=cards.CARD_INFO
+        )
+        self.assertIsNotNone(result["pick"])
+        self.assertEqual(result["pick"]["name"], "숨 고르기")
+
+    def test_uncovered_combatants_not_invented(self):
+        # 확인 안 된 전투원은 데이터에 없어야 한다 (미확인 표시용)
+        for name in ("달리아", "에테아"):
+            self.assertNotIn(name, cards.COMBATANT_CARDS)
+
+
+if __name__ == "__main__":
+    unittest.main()

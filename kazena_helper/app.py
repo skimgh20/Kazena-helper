@@ -1,0 +1,792 @@
+"""카제나 헬퍼 화면 (tkinter).
+
+판단만 돕는다. 게임 조작·자동 입력 기능은 없다.
+scrcpy 실행은 미러링만(--no-control) 켠다.
+"""
+
+import datetime
+import os
+import queue
+import subprocess
+import sys
+import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+from . import (__version__, capture, cards, data, imaging, logic, matching, ocr,
+               storage, updater)
+
+FONT = ("맑은 고딕", 10)
+FONT_BOLD = ("맑은 고딕", 10, "bold")
+FONT_BIG = ("맑은 고딕", 16, "bold")
+
+
+def settings_path():
+    if getattr(sys, "frozen", False):
+        base = os.path.dirname(sys.executable)
+        # EXE 폴더에 쓸 수 없으면(예: Program Files) 앱 데이터 폴더로 폴백한다.
+        if not os.access(base, os.W_OK):
+            appdata = os.environ.get("APPDATA") or os.path.expanduser("~")
+            base = os.path.join(appdata, "KazenaHelper")
+            try:
+                os.makedirs(base, exist_ok=True)
+            except OSError:
+                pass
+    else:
+        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, "kazena-helper-settings.json")
+
+
+class KazenaHelper(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title(f"카제나 헬퍼 v{__version__}")
+        self.settings_file = settings_path()
+        self.settings = storage.load_json(self.settings_file, {})
+        self.owned = set(self.settings.get("owned", [])) & set(data.ALL_COMBATANTS)
+        self.owned_vars = {}
+
+        geometry = self.settings.get("geometry") or "560x720"
+        try:
+            self.geometry(geometry)
+        except tk.TclError:
+            self.geometry("560x720")
+        self.minsize(440, 520)
+        self.topmost_var = tk.BooleanVar(value=bool(self.settings.get("topmost", True)))
+        self.attributes("-topmost", self.topmost_var.get())
+
+        self._build_top_bar()
+        notebook = ttk.Notebook(self)
+        notebook.pack(fill="both", expand=True, padx=6, pady=6)
+        self.notebook = notebook
+        self._build_guide_tab(notebook)
+        self._build_owned_tab(notebook)
+        self._build_recommend_tab(notebook)
+        self._build_reroll_tab(notebook)
+        self._build_capture_tab(notebook)
+        self._build_cards_tab(notebook)
+        self._build_schedule_tab(notebook)
+        try:
+            notebook.select(int(self.settings.get("tab", 0)))
+        except (tk.TclError, ValueError, TypeError):
+            pass
+        notebook.bind("<<NotebookTabChanged>>", lambda _e: self.save_settings())
+
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.refresh_recommend()
+        # 업데이트 찌꺼기 정리와 새 버전 확인은 시작을 막지 않게 뒤에서 한다.
+        updater.cleanup_leftovers_async()
+        self.after(1500, lambda: self._check_update(manual=False))
+
+    # ---------- 공통 ----------
+    def _build_top_bar(self):
+        bar = ttk.Frame(self)
+        bar.pack(fill="x", padx=6, pady=(6, 0))
+        ttk.Label(bar, text=f"카제나 헬퍼 v{__version__}", font=FONT_BOLD).pack(side="left")
+        self.update_release = None
+        self.update_button = ttk.Button(
+            bar, text="업데이트 확인", command=self._on_update_click
+        )
+        self.update_button.pack(side="right", padx=(4, 0))
+        ttk.Checkbutton(
+            bar, text="항상 위", variable=self.topmost_var, command=self._apply_topmost
+        ).pack(side="right")
+        self.update_status = ttk.Label(self, text="", font=("맑은 고딕", 8),
+                                       foreground="#1a7f37", wraplength=540)
+        self.update_status.pack(fill="x", padx=6)
+        ttk.Label(
+            self,
+            text=f"데이터 기준일 {data.DATA_DATE} · 판단만 돕는 보조 프로그램 (매크로 없음)",
+            font=("맑은 고딕", 8),
+            foreground="#666666",
+        ).pack(fill="x", padx=6)
+
+    def _apply_topmost(self):
+        self.attributes("-topmost", self.topmost_var.get())
+        self.save_settings()
+
+    def save_settings(self):
+        self.settings.update(
+            {
+                "owned": sorted(self.owned),
+                "topmost": self.topmost_var.get(),
+                "geometry": self.geometry(),
+                "scrcpy_path": getattr(self, "scrcpy_var", tk.StringVar()).get(),
+                "tab": self.notebook.index("current") if hasattr(self, "notebook") else 0,
+            }
+        )
+        try:
+            storage.save_json(self.settings_file, self.settings)
+        except OSError:
+            pass
+
+    def _on_close(self):
+        self.save_settings()
+        self.destroy()
+
+    # ---------- 자동 업데이트 ----------
+    def _on_update_click(self):
+        if self.update_release is not None:
+            self._apply_update()
+        else:
+            self._check_update(manual=True)
+
+    def _check_update(self, manual):
+        self.update_button.configure(state="disabled")
+        if manual:
+            self.update_status.configure(text="업데이트 확인 중…", foreground="#666666")
+        result_queue = queue.Queue()
+
+        def work():
+            result_queue.put(updater.check_for_update())
+
+        def poll():
+            try:
+                result = result_queue.get_nowait()
+            except queue.Empty:
+                self.after(100, poll)
+                return
+            self.update_button.configure(state="normal")
+            self._on_update_checked(result, manual)
+
+        threading.Thread(target=work, daemon=True).start()
+        self.after(100, poll)
+
+    def _on_update_checked(self, result, manual):
+        if result.status == "update" and result.release is not None:
+            self.update_release = result.release
+            self.update_button.configure(text=f"{result.release.tag} 업데이트")
+            self.update_status.configure(text=result.message, foreground="#1a7f37")
+        elif manual:
+            # 자동 확인 실패는 조용히 넘어가고, 직접 눌렀을 때만 알린다.
+            self.update_status.configure(text=result.message, foreground="#666666")
+
+    def _apply_update(self):
+        release = self.update_release
+        if release is None:
+            return
+        if not updater.is_frozen():
+            self.update_status.configure(
+                text="파이썬으로 실행 중이라 자동 교체는 안 돼. "
+                     f"릴리스 페이지에서 받아줘: {release.html_url or updater.RELEASES_URL}",
+                foreground="#9a6700",
+            )
+            return
+        self.update_button.configure(state="disabled")
+        self.update_status.configure(text="새 버전 받는 중…", foreground="#666666")
+        result_queue = queue.Queue()
+
+        def work():
+            try:
+                updater.apply_update(release)
+                result_queue.put((True, ""))
+            except updater.UpdateError as exc:
+                result_queue.put((False, str(exc)))
+            except Exception as exc:
+                result_queue.put((False, f"업데이트 실패: {exc}"))
+
+        def poll():
+            try:
+                ok, message = result_queue.get_nowait()
+            except queue.Empty:
+                self.after(100, poll)
+                return
+            if ok:
+                # 새 버전이 이미 떴다. 설정 저장하고 옛 앱은 종료한다.
+                self.save_settings()
+                self.destroy()
+            else:
+                self.update_button.configure(state="normal")
+                self.update_status.configure(text=message, foreground="#cf222e")
+
+        threading.Thread(target=work, daemon=True).start()
+        self.after(100, poll)
+
+    def _text_tab(self, notebook, title):
+        frame = ttk.Frame(notebook)
+        notebook.add(frame, text=title)
+        text = tk.Text(frame, font=FONT, wrap="word", padx=8, pady=8)
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
+        text.configure(yscrollcommand=scroll.set)
+        text.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        return text
+
+    @staticmethod
+    def _fill_text(widget, lines):
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        widget.insert("1.0", "\n".join(lines))
+        widget.configure(state="disabled")
+
+    # ---------- 가이드 ----------
+    def _build_guide_tab(self, notebook):
+        text = self._text_tab(notebook, "📖 가이드")
+        lines = ["[티어] 2026-12 갤러리 종합 (공식 아님, 사용자 평가)", ""]
+        for tier in ("S+", "S", "A+"):
+            names = [n for n, t in data.TIER.items() if t == tier]
+            lines.append(f"{tier}: " + ", ".join(names))
+        lines += [
+            "평가 대기: 달리아(12/2), 에테아(12/23)",
+            "그 외 전투원은 티어 미확인이라 표시 안 함",
+            "",
+            "[추천 조합]",
+        ]
+        for combo in data.COMBOS:
+            members = " + ".join(combo["members"])
+            if combo["alternatives"]:
+                members += " + (" + "/".join(combo["alternatives"]) + " 중 1명)"
+            lines.append(f"· {combo['name']}: {members}")
+            if combo["note"]:
+                lines.append(f"   {combo['note']}")
+        lines += ["", "[전투원 메모]"]
+        for name, note in data.NOTES.items():
+            lines.append(f"· {name}: {note}")
+        lines += ["", "[미출시]"] + [f"· {n}" for n in data.UNRELEASED]
+        lines += [
+            "",
+            "[미러링] 폰 화면을 PC에 띄우려면 scrcpy를 써. 📅 일정 탭에서 실행할 수 있어.",
+            "📷 인식 탭에서 미러링 창을 캡처해 선택지 중 1순위를 정해줄 수 있어.",
+            "",
+            data.DATA_SOURCE,
+        ]
+        self._fill_text(text, lines)
+
+    # ---------- 보유 전투원 ----------
+    def _build_owned_tab(self, notebook):
+        frame = ttk.Frame(notebook)
+        notebook.add(frame, text="👥 보유")
+        ttk.Label(
+            frame, text="가지고 있는 전투원을 체크해. 추천 탭에 바로 반영돼.", font=FONT
+        ).pack(anchor="w", padx=8, pady=6)
+
+        canvas = tk.Canvas(frame, highlightthickness=0)
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=canvas.yview)
+        inner = ttk.Frame(canvas)
+        inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.create_window((0, 0), window=inner, anchor="nw")
+        canvas.configure(yscrollcommand=scroll.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        def _wheel(event):
+            # 다른 탭에서 휠을 굴릴 때 보유 목록이 같이 스크롤되지 않게 한다.
+            if not event.delta:
+                return
+            try:
+                if self.notebook.index("current") != 1:
+                    return
+            except Exception:
+                return
+            canvas.yview_scroll(int(-event.delta / 120), "units")
+
+        canvas.bind_all("<MouseWheel>", _wheel)
+
+        for job, names in data.COMBATANTS_BY_JOB.items():
+            ttk.Label(
+                inner, text=f"{job} ({data.JOB_ROLE[job]})", font=FONT_BOLD
+            ).pack(anchor="w", padx=8, pady=(10, 2))
+            row = ttk.Frame(inner)
+            row.pack(anchor="w", padx=8)
+            for i, name in enumerate(names):
+                var = tk.BooleanVar(value=name in self.owned)
+                self.owned_vars[name] = var
+                label = name + (f" [{data.TIER[name]}]" if name in data.TIER else "")
+                ttk.Checkbutton(
+                    row, text=label, variable=var, command=self._owned_changed
+                ).grid(row=i // 3, column=i % 3, sticky="w", padx=4, pady=1)
+
+    def _owned_changed(self):
+        self.owned = {n for n, v in self.owned_vars.items() if v.get()}
+        self.save_settings()
+        self.refresh_recommend()
+
+    # ---------- 추천 ----------
+    def _build_recommend_tab(self, notebook):
+        self.recommend_text = self._text_tab(notebook, "🎯 추천")
+
+    def refresh_recommend(self):
+        if not hasattr(self, "recommend_text"):
+            return
+        result = logic.recommend(sorted(self.owned))
+        lines = [f"보유 전투원 {len(self.owned)}명", ""]
+        if not self.owned:
+            lines += [
+                "아직 체크한 전투원이 없어.",
+                "👥 보유 탭에서 가지고 있는 애들을 체크해봐.",
+            ]
+            self._fill_text(self.recommend_text, lines)
+            return
+
+        lines.append("[지금 만들 수 있는 조합]")
+        if result["complete"]:
+            for combo in result["complete"]:
+                lines.append(f"· {combo['name']}")
+                if combo["note"]:
+                    lines.append(f"   {combo['note']}")
+        else:
+            lines.append("· 아직 완성되는 조합이 없어")
+        lines.append("")
+        lines.append("[한 명만 더 있으면 되는 조합]")
+        if result["near"]:
+            for combo, missing in result["near"]:
+                lines.append(f"· {combo['name']} — 부족: {', '.join(missing)}")
+        else:
+            lines.append("· 없음")
+        lines.append("")
+        lines.append("[부족한 역할]")
+        if result["missing_roles"]:
+            lines.append("· " + ", ".join(result["missing_roles"]) + " 역할이 비어 있어")
+        else:
+            lines.append("· 딜러·탱커·서포터 다 있음")
+        lines.append("")
+        lines.append("[육성 우선순위] 티어 확인된 순서, 미확인은 뒤")
+        for name in result["train_first"]:
+            tier = data.TIER.get(name, "미확인")
+            lines.append(f"· {name} ({data.JOB_OF[name]}, 티어 {tier})")
+        self._fill_text(self.recommend_text, lines)
+
+    # ---------- 리세 판정 ----------
+    def _build_reroll_tab(self, notebook):
+        frame = ttk.Frame(notebook)
+        notebook.add(frame, text="🎲 리세")
+        ttk.Label(
+            frame,
+            text="특별 구조 요청에서 나온 5성을 눌러봐. 판정 하나로 딱 정해줄게.",
+            font=FONT,
+        ).pack(anchor="w", padx=8, pady=6)
+
+        grid = ttk.Frame(frame)
+        grid.pack(anchor="w", padx=8)
+        for i, name in enumerate(data.SPECIAL_POOL):
+            ttk.Button(
+                grid, text=name, width=12, command=lambda n=name: self._show_verdict(n)
+            ).grid(row=i // 3, column=i % 3, padx=3, pady=3)
+
+        self.verdict_label = ttk.Label(frame, text="", font=FONT_BIG)
+        self.verdict_label.pack(anchor="w", padx=8, pady=(14, 2))
+        self.verdict_reason = ttk.Label(frame, text="", font=FONT, wraplength=500)
+        self.verdict_reason.pack(anchor="w", padx=8)
+
+        rules = tk.Text(frame, font=FONT, wrap="word", height=9, padx=8, pady=8)
+        rules.pack(fill="both", expand=True, padx=8, pady=10)
+        self._fill_text(rules, ["[특별 구조 요청 규칙]"] + [f"· {r}" for r in data.SPECIAL_RULES])
+
+    def _show_verdict(self, name):
+        verdict, reason = logic.reroll_verdict(name)
+        color = {"정착": "#1a7f37", "정착 가능": "#9a6700", "리세 고민": "#cf222e"}[verdict]
+        self.verdict_label.configure(text=f"{name} → {verdict}", foreground=color)
+        self.verdict_reason.configure(text=reason)
+
+    # ---------- 화면 인식 ----------
+    def _build_capture_tab(self, notebook):
+        frame = ttk.Frame(notebook)
+        notebook.add(frame, text="📷 인식")
+        self.capture_image = None       # imaging.PixelImage
+        self.capture_scale = 1.0        # 미리보기 축소 비율
+        self.capture_region = None      # 원본 좌표 (x0, y0, x1, y1)
+        self._drag_start = None
+        self._preview_photo = None
+
+        ttk.Label(
+            frame,
+            text="미러링 창을 캡처해서 지금 선택지 중 1순위를 정해줘. 조작은 안 해, 읽기만 해.",
+            font=FONT, wraplength=520,
+        ).pack(anchor="w", padx=8, pady=(6, 2))
+        engines = ocr.available_engines()
+        engine_text = (
+            "OCR: " + ", ".join(engines)
+            if engines
+            else "OCR: 쓸 수 있는 엔진 없음 — 수동 입력으로 판정해줘"
+        )
+        ttk.Label(
+            frame,
+            text=engine_text + " · 인식 정확도는 실제 게임 캡처로 맞춰야 해 (아직 미검수)",
+            font=("맑은 고딕", 8), foreground="#666666", wraplength=520,
+        ).pack(anchor="w", padx=8)
+
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill="x", padx=8, pady=6)
+        ttk.Button(buttons, text="미러링 창 캡처", command=self._capture_mirror).pack(side="left", padx=2)
+        ttk.Button(buttons, text="전체 화면 캡처", command=self._capture_full).pack(side="left", padx=2)
+        ttk.Button(buttons, text="이미지 열기", command=self._open_image).pack(side="left", padx=2)
+        ttk.Button(buttons, text="캡처 저장", command=self._save_capture).pack(side="left", padx=2)
+
+        self.capture_status = ttk.Label(frame, text="아직 캡처한 화면이 없어.", font=FONT, wraplength=520)
+        self.capture_status.pack(anchor="w", padx=8)
+
+        self.preview_canvas = tk.Canvas(frame, height=240, bg="#222222", highlightthickness=1)
+        self.preview_canvas.pack(fill="x", padx=8, pady=6)
+        self.preview_canvas.bind("<ButtonPress-1>", self._drag_begin)
+        self.preview_canvas.bind("<B1-Motion>", self._drag_move)
+        self.preview_canvas.bind("<ButtonRelease-1>", self._drag_end)
+        ttk.Label(
+            frame, text="미리보기에서 드래그하면 인식 영역을 좁힐 수 있어. 그냥 두면 전체를 읽어.",
+            font=("맑은 고딕", 8), foreground="#666666",
+        ).pack(anchor="w", padx=8)
+
+        row = ttk.Frame(frame)
+        row.pack(fill="x", padx=8, pady=6)
+        self.ocr_button = ttk.Button(row, text="🔍 인식해서 1순위 정하기", command=self._run_ocr)
+        self.ocr_button.pack(side="left", padx=2)
+        ttk.Button(row, text="영역 초기화", command=self._clear_region).pack(side="left", padx=2)
+
+        manual = ttk.LabelFrame(frame, text="수동 입력 (OCR이 안 될 때)")
+        manual.pack(fill="x", padx=8, pady=4)
+        ttk.Label(
+            manual, text="화면에 뜬 선택지 이름을 적어줘. 예: 베로니카 휴고 / 숨 고르기 속사탄",
+            font=("맑은 고딕", 8), foreground="#666666",
+        ).pack(anchor="w", padx=6, pady=(4, 0))
+        manual_row = ttk.Frame(manual)
+        manual_row.pack(fill="x", padx=6, pady=4)
+        self.manual_var = tk.StringVar()
+        entry = ttk.Entry(manual_row, textvariable=self.manual_var)
+        entry.pack(side="left", fill="x", expand=True)
+        entry.bind("<Return>", lambda _e: self._manual_rank())
+        ttk.Button(manual_row, text="판정", command=self._manual_rank).pack(side="left", padx=4)
+
+        self.pick_label = ttk.Label(frame, text="", font=FONT_BIG, wraplength=520)
+        self.pick_label.pack(anchor="w", padx=8, pady=(8, 2))
+        self.capture_result = tk.Text(frame, font=FONT, wrap="word", height=10, padx=8, pady=8)
+        self.capture_result.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        self._fill_text(self.capture_result, [
+            "사용법:",
+            "1. 📅 일정 탭에서 미러링 실행 (창 제목이 고정돼야 찾을 수 있어)",
+            "2. 선택지가 뜬 화면에서 '미러링 창 캡처'",
+            "3. 필요하면 드래그로 영역 좁히고 '인식해서 1순위 정하기'",
+            "",
+            "인식이 틀리면 '캡처 저장'으로 저장한 PNG를 보내줘. 그걸로 맞출게.",
+        ])
+
+    def _set_capture_image(self, image, source_label):
+        self.capture_image = image
+        self.capture_region = None
+        preview, scale = image.scaled_to_fit(520, 240)
+        self.capture_scale = scale
+        self._preview_photo = tk.PhotoImage(data=preview.to_ppm())
+        canvas = self.preview_canvas
+        canvas.delete("all")
+        canvas.configure(height=preview.height)
+        canvas.create_image(0, 0, anchor="nw", image=self._preview_photo, tags="preview")
+        note = ""
+        if not any(image.rgb[::997]):
+            note = " 화면이 검게 캡처됐어. 미러링 창이 최소화됐으면 펼치거나 전체 화면 캡처를 써줘."
+        self.capture_status.configure(
+            text=f"{source_label} 캡처 완료 ({image.width}×{image.height}). 이제 인식 버튼을 눌러줘.{note}"
+        )
+
+    def _capture_mirror(self):
+        try:
+            image = capture.capture_mirror_window()
+        except (capture.CaptureError, imaging.ImageError, OSError, ValueError) as exc:
+            self.capture_status.configure(text=str(exc))
+            return
+        self._set_capture_image(image, "미러링 창")
+
+    def _capture_full(self):
+        try:
+            image = capture.capture_full_screen()
+        except (capture.CaptureError, imaging.ImageError, OSError, ValueError) as exc:
+            self.capture_status.configure(text=str(exc))
+            return
+        self._set_capture_image(image, "전체 화면")
+
+    def _open_image(self):
+        path = filedialog.askopenfilename(
+            title="캡처 이미지 열기",
+            filetypes=[("이미지", "*.png *.bmp *.ppm"), ("모든 파일", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            image = imaging.load_image_file(path)
+        except (imaging.ImageError, OSError) as exc:
+            self.capture_status.configure(text=f"이미지를 못 열었어: {exc}")
+            return
+        self._set_capture_image(image, os.path.basename(path))
+
+    def _save_capture(self):
+        if self.capture_image is None:
+            self.capture_status.configure(text="저장할 캡처가 없어. 먼저 캡처해줘.")
+            return
+        folder = capture.default_capture_dir()
+        try:
+            os.makedirs(folder, exist_ok=True)
+            stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+            path = os.path.join(folder, f"kazena-capture-{stamp}.png")
+            self.capture_image.save_png(path)
+        except OSError as exc:
+            self.capture_status.configure(text=f"캡처 저장 실패: {exc}")
+            return
+        self.capture_status.configure(text=f"캡처 저장했어: {path}")
+
+    def _drag_begin(self, event):
+        self._drag_start = (event.x, event.y)
+
+    def _drag_move(self, event):
+        if not self._drag_start or self.capture_image is None:
+            return
+        canvas = self.preview_canvas
+        canvas.delete("region")
+        canvas.create_rectangle(
+            self._drag_start[0], self._drag_start[1], event.x, event.y,
+            outline="#ffd60a", width=2, tags="region",
+        )
+
+    def _drag_end(self, event):
+        if not self._drag_start or self.capture_image is None:
+            self._drag_start = None
+            return
+        x0, y0 = self._drag_start
+        x1, y1 = event.x, event.y
+        self._drag_start = None
+        if abs(x1 - x0) < 8 or abs(y1 - y0) < 8:
+            return  # 너무 작은 드래그는 클릭으로 본다
+        scale = self.capture_scale or 1.0
+        region = (
+            int(min(x0, x1) / scale), int(min(y0, y1) / scale),
+            int(max(x0, x1) / scale), int(max(y0, y1) / scale),
+        )
+        self.capture_region = region
+        self.capture_status.configure(
+            text=f"인식 영역 지정했어 ({region[2] - region[0]}×{region[3] - region[1]}). 인식 버튼을 눌러줘."
+        )
+
+    def _clear_region(self):
+        self.capture_region = None
+        self.preview_canvas.delete("region")
+        self.capture_status.configure(text="영역을 초기화했어. 전체 화면을 읽을게.")
+
+    def _run_ocr(self):
+        if self.capture_image is None:
+            self.capture_status.configure(text="먼저 캡처하거나 이미지를 열어줘.")
+            return
+        image = self.capture_image
+        if self.capture_region:
+            image = image.crop(*self.capture_region)
+        self.ocr_button.configure(state="disabled")
+        self.capture_status.configure(text="인식 중…")
+
+        # 작업 스레드에서 tkinter를 직접 건드리면 윈도우에서 죽을 수 있어
+        # 결과는 큐로 넘기고 메인 스레드가 폴링해서 반영한다.
+        result_queue = queue.Queue()
+
+        def work():
+            try:
+                text, engine = ocr.ocr_image(image)
+                result_queue.put((True, text, engine))
+            except (ocr.OcrUnavailable, ocr.OcrFailed) as exc:
+                result_queue.put((False, str(exc), ""))
+            except Exception as exc:  # 예상 못 한 오류도 화면에 알린다
+                result_queue.put((False, f"인식 중 오류: {exc}", ""))
+
+        def poll():
+            try:
+                ok, payload, engine = result_queue.get_nowait()
+            except queue.Empty:
+                self.after(100, poll)
+                return
+            self.ocr_button.configure(state="normal")
+            if not ok:
+                self.capture_status.configure(text=payload)
+                self.pick_label.configure(text="인식 불가 (미확인)", foreground="#cf222e")
+                self._fill_text(self.capture_result, [
+                    payload,
+                    "",
+                    "수동 입력 칸에 선택지 이름을 적으면 바로 판정해줄게.",
+                ])
+                return
+            self.capture_status.configure(text=f"인식 완료 ({engine}).")
+            self._show_ranking(payload, ocr_text=payload)
+
+        threading.Thread(target=work, daemon=True).start()
+        self.after(100, poll)
+
+    def _manual_rank(self):
+        text = self.manual_var.get().strip()
+        if not text:
+            self.capture_status.configure(text="선택지 이름을 먼저 적어줘.")
+            return
+        self._show_ranking(text, ocr_text=None)
+
+    def _show_ranking(self, text, ocr_text):
+        result = matching.rank_choices(text, owned=self.owned, card_info=cards.CARD_INFO)
+        pick = result["pick"]
+        if pick:
+            self.pick_label.configure(
+                text=f"1순위: {pick['name']} ({pick['kind']})", foreground="#1a7f37"
+            )
+        else:
+            self.pick_label.configure(text="1순위 판정 불가 (미확인)", foreground="#cf222e")
+        lines = [result["note"], ""]
+        if result["choices"]:
+            lines.append("[선택지 순위]")
+            for i, choice in enumerate(result["choices"], 1):
+                mark = "★" if pick and choice is pick else f"{i}."
+                lines.append(
+                    f"{mark} {choice['name']} ({choice['kind']}, 점수 {choice['score']})"
+                )
+                for reason in choice["reasons"]:
+                    lines.append(f"   - {reason}")
+            lines.append("")
+        if ocr_text is not None:
+            lines.append("[인식 원문]")
+            lines.append(ocr_text if ocr_text else "(아무 글자도 못 읽었어)")
+            lines.append("")
+            lines.append("원문이 실제 화면과 다르면 영역을 좁혀 다시 인식하거나, 캡처를 저장해서 보내줘.")
+        self._fill_text(self.capture_result, lines)
+
+    # ---------- 카드 추천 (수동) ----------
+    def _build_cards_tab(self, notebook):
+        frame = ttk.Frame(notebook)
+        notebook.add(frame, text="🃏 카드")
+        ttk.Label(
+            frame,
+            text="전투원을 고르면 확인된 카드·세이브 데이터 추천을 보여줘. "
+                 "BEST는 파티와 AP에 따라 달라져, 절대값이 아니야.",
+            font=FONT, wraplength=520,
+        ).pack(anchor="w", padx=8, pady=6)
+        ttk.Label(
+            frame,
+            text=f"카드 데이터 기준일 {cards.CARD_DATA_DATE} · {cards.CARD_SOURCE}",
+            font=("맑은 고딕", 8), foreground="#666666", wraplength=520,
+        ).pack(anchor="w", padx=8)
+
+        body = ttk.Frame(frame)
+        body.pack(fill="both", expand=True, padx=8, pady=6)
+        self.card_listbox = tk.Listbox(body, font=FONT, width=16, exportselection=False)
+        scroll = ttk.Scrollbar(body, orient="vertical", command=self.card_listbox.yview)
+        self.card_listbox.configure(yscrollcommand=scroll.set)
+        for name in data.ALL_COMBATANTS:
+            label = name if name in cards.COMBATANT_CARDS else f"{name} (미확인)"
+            self.card_listbox.insert("end", label)
+        self.card_listbox.pack(side="left", fill="y")
+        scroll.pack(side="left", fill="y")
+        self.card_listbox.bind("<<ListboxSelect>>", self._show_card_detail)
+
+        self.card_detail = tk.Text(body, font=FONT, wrap="word", padx=8, pady=8)
+        self.card_detail.pack(side="left", fill="both", expand=True, padx=(6, 0))
+        covered = ", ".join(cards.COMBATANT_CARDS.keys())
+        self._fill_text(self.card_detail, [
+            "왼쪽에서 전투원을 골라줘.",
+            "",
+            f"카드 데이터 확인된 전투원: {covered}",
+            "나머지는 미확인이라 표시만 하고 추측으로 채우지 않아.",
+            "",
+            "화면에 선택지가 떠 있으면 📷 인식 탭에서 바로 1순위를 정할 수 있어.",
+        ])
+
+    def _show_card_detail(self, _event=None):
+        selection = self.card_listbox.curselection()
+        if not selection:
+            return
+        name = data.ALL_COMBATANTS[selection[0]]
+        info = cards.COMBATANT_CARDS.get(name)
+        if info is None:
+            self._fill_text(self.card_detail, [
+                f"{name} — 카드 추천 데이터 미확인",
+                "",
+                "아직 원본에서 확인한 데이터가 없어. 추측으로 채우지 않을게.",
+                "티어·조합은 가이드 탭을 봐줘.",
+            ])
+            return
+        lines = [f"{name} ({data.JOB_OF[name]})", ""]
+        if info.get("play"):
+            lines += ["[핵심 운용]", info["play"], ""]
+        if info.get("cards"):
+            lines.append("[확인된 고유 카드]")
+            for card_name in info["cards"]:
+                tag = cards.CARD_INFO.get(card_name, {}).get("tag")
+                lines.append(f"· {card_name}" + (f" — {tag}" if tag else ""))
+            lines.append("※ 전체 고유 카드 목록 전수는 미확인. 본문에서 확인된 것만 적었어.")
+            lines.append("")
+        lines.append("[번뜩임 BEST]")
+        lines.append(info.get("best") or "슬롯별 BEST 세부 미확인 (원본 페이지에서 텍스트로 확인 안 됨)")
+        lines.append("BEST는 같은 슬롯 카드 중 가장 좋은 선택이라는 뜻이고, 파티와 AP에 따라 달라져.")
+        lines.append("")
+        lines.append("[세이브 데이터 추천]")
+        lines.append(info.get("save_data") or "미확인 (원본 본문에 추천 섹션 없음)")
+        lines += ["", f"출처: {info['source']} (Updated {info['updated']})"]
+        self._fill_text(self.card_detail, lines)
+
+    # ---------- 일정·쿠폰 / scrcpy ----------
+    def _build_schedule_tab(self, notebook):
+        frame = ttk.Frame(notebook)
+        notebook.add(frame, text="📅 일정")
+
+        text = tk.Text(frame, font=FONT, wrap="word", height=16, padx=8, pady=8)
+        text.pack(fill="both", expand=True, padx=8, pady=(8, 4))
+        lines = ["[쿠폰]"]
+        for coupon in data.COUPONS:
+            expired = ""
+            try:
+                if datetime.date.today() > datetime.date.fromisoformat(coupon["until_date"]):
+                    expired = " [기간 지남 — 사용 불가]"
+            except (KeyError, ValueError):
+                pass
+            lines += [
+                f"· {coupon['code']} — {coupon['reward']} ({coupon['until']}){expired}",
+                f"   등록: {coupon['how']}",
+                f"   주의: {coupon['warn']}",
+            ]
+        lines += ["", "[시즌6 픽업 일정]"]
+        for when, what in data.SCHEDULE:
+            lines.append(f"· {when}: {what}")
+        lines += ["", data.DATA_SOURCE]
+        self._fill_text(text, lines)
+
+        box = ttk.LabelFrame(frame, text="scrcpy 미러링 (화면만 띄움, 조작 없음)")
+        box.pack(fill="x", padx=8, pady=8)
+        self.scrcpy_var = tk.StringVar(value=self.settings.get("scrcpy_path", ""))
+        ttk.Entry(box, textvariable=self.scrcpy_var).pack(
+            side="left", fill="x", expand=True, padx=6, pady=6
+        )
+        ttk.Button(box, text="찾기", command=self._browse_scrcpy).pack(side="left", padx=2)
+        ttk.Button(box, text="미러링 실행", command=self._run_scrcpy).pack(side="left", padx=6)
+
+        update_box = ttk.LabelFrame(frame, text=f"자동 업데이트 (지금 v{__version__})")
+        update_box.pack(fill="x", padx=8, pady=(0, 8))
+        ttk.Button(
+            update_box, text="지금 확인", command=lambda: self._check_update(manual=True)
+        ).pack(side="right", padx=6, pady=6)
+        ttk.Label(
+            update_box,
+            text="시작할 때 새 버전을 확인하고, 있으면 위쪽 버튼으로 교체 후 재시작해. "
+                 "EXE로 실행할 때만 교체돼.",
+            font=("맑은 고딕", 8), foreground="#666666", wraplength=400,
+        ).pack(side="left", padx=6, pady=6)
+
+    def _browse_scrcpy(self):
+        path = filedialog.askopenfilename(
+            title="scrcpy.exe 선택",
+            filetypes=[("실행 파일", "*.exe"), ("모든 파일", "*.*")],
+        )
+        if path:
+            self.scrcpy_var.set(path)
+            self.save_settings()
+
+    def _run_scrcpy(self):
+        path = self.scrcpy_var.get().strip()
+        if not path or not os.path.isfile(path):
+            messagebox.showwarning(
+                "카제나 헬퍼", "scrcpy.exe 경로를 먼저 지정해줘.\n공식 깃허브 Genymobile/scrcpy 에서 받을 수 있어."
+            )
+            return
+        self.save_settings()
+        try:
+            # 미러링만 한다. --no-control 로 PC에서 폰 조작을 끈다.
+            # 창 제목을 고정해야 화면 인식 탭이 미러링 창을 찾을 수 있다.
+            subprocess.Popen(
+                [path, "--no-control", "--window-title", capture.MIRROR_WINDOW_TITLE],
+                cwd=os.path.dirname(path),
+            )
+        except OSError as exc:
+            messagebox.showerror("카제나 헬퍼", f"scrcpy 실행 실패: {exc}")
+
+
+def main():
+    app = KazenaHelper()
+    app.mainloop()
+
+
+if __name__ == "__main__":
+    main()
