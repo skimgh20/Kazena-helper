@@ -19,6 +19,62 @@ class OcrFailed(Exception):
     """OCR 실행은 됐지만 실패했을 때."""
 
 
+def _subprocess_creationflags():
+    """윈도우에서 콘솔 창이 깜빡이지 않게 CREATE_NO_WINDOW를 준다."""
+    if os.name == "nt":
+        return getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return 0
+
+
+def three_slot_regions(width, height, overlap=0):
+    """선택지 화면을 왼쪽/가운데/오른쪽 3칸 영역으로 나눈다.
+
+    반환: [(x0, y0, x1, y1), ...] 좌표 3개(너무 좁으면 이미지 전체 1개).
+    overlap>0이면 안쪽 경계를 좌우로 그만큼 겹치게 잡는다(경계에 걸친 글자 보완).
+    """
+    width, height = int(width), int(height)
+    if width < 3 or height < 1:
+        return [(0, 0, max(1, width), max(1, height))]
+    third = width // 3
+    bounds = [0, third, third * 2, width]
+    overlap = max(0, int(overlap))
+    regions = []
+    for index in range(3):
+        x0 = max(0, bounds[index] - overlap) if index > 0 else 0
+        x1 = min(width, bounds[index + 1] + overlap) if index < 2 else width
+        regions.append((x0, 0, x1, height))
+    return regions
+
+
+def split_three_slots(image, overlap=0):
+    """PixelImage를 3칸으로 잘라 이미지 목록으로 돌려준다(Pillow 불필요)."""
+    return [image.crop(*region)
+            for region in three_slot_regions(image.width, image.height, overlap)]
+
+
+def ocr_with_split(image, split, probe=None, overlap=0):
+    """3칸 분할 인식 후 필요하면 전체 화면으로 자동 폴백.
+
+    반환: (텍스트, 엔진이름, 3칸 분할 사용 여부)
+    split이 False면 바로 전체 이미지를 읽는다. 분할 결과를 probe(text)가
+    False로 판단하거나 분할 인식이 실패하면 전체 이미지로 다시 읽는다.
+    """
+    if split:
+        try:
+            texts, engine = [], ""
+            for slot in split_three_slots(image, overlap):
+                slot_text, slot_engine = ocr_image(slot)
+                texts.append(slot_text)
+                engine = slot_engine
+            combined = "\n".join(texts)
+            if probe is None or probe(combined):
+                return combined, engine, True
+        except (OcrUnavailable, OcrFailed):
+            pass  # 분할 인식 실패 → 전체 화면으로 재시도
+    text, engine = ocr_image(image)
+    return text, engine, False
+
+
 def parse_ocr_output(raw):
     """OCR 출력 정리: 빈 줄 제거, 줄 단위 텍스트 반환."""
     if raw is None:
@@ -87,6 +143,7 @@ def _windows_ocr(png_path):
             ],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=60,
+            creationflags=_subprocess_creationflags(),
         )
     except subprocess.TimeoutExpired:
         raise OcrFailed("윈도우 OCR이 60초 안에 끝나지 않았어.")
@@ -121,6 +178,7 @@ def _tesseract_ocr(png_path):
                 [exe, os.path.abspath(png_path), "stdout", "-l", lang, "--psm", "6"],
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=60,
+                creationflags=_subprocess_creationflags(),
             )
         except subprocess.TimeoutExpired:
             raise OcrFailed("tesseract가 60초 안에 끝나지 않았어.")

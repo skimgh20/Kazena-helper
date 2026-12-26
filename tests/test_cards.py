@@ -41,7 +41,7 @@ class CardsDataTest(unittest.TestCase):
 
     def test_uncovered_combatants_not_invented(self):
         # 확인 안 된 전투원은 데이터에 없어야 한다 (미확인 표시용)
-        for name in ("달리아", "에테아"):
+        for name in ("달리아", "나인"):
             self.assertNotIn(name, cards.COMBATANT_CARDS)
 
 

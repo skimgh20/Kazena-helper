@@ -14,7 +14,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from . import (__version__, capture, cards, data, imaging, logic, matching, ocr,
-               storage, updater)
+               remote_data, schedule, storage, updater)
 
 FONT = ("맑은 고딕", 10)
 FONT_BOLD = ("맑은 고딕", 10, "bold")
@@ -48,6 +48,17 @@ class KazenaHelper(tk.Tk):
             raw_owned = []
         self.owned = {n for n in raw_owned if isinstance(n, str)} & set(data.ALL_COMBATANTS)
         self.owned_vars = {}
+        self.checklist = storage.normalize_checklist(
+            self.settings.get("checklist"),
+            set(data.ALL_COMBATANTS), set(cards.CARD_INFO),
+        )
+        self.mini_mode = False
+        self._last_result = None
+        self._normal_geometry = None
+        self.split_three_var = tk.BooleanVar(
+            value=bool(self.settings.get("split_three", False)))
+        self.remote_sync_var = tk.BooleanVar(
+            value=bool(self.settings.get("remote_sync", False)))
 
         geometry = self.settings.get("geometry")
         if not isinstance(geometry, str) or not geometry:
@@ -60,8 +71,10 @@ class KazenaHelper(tk.Tk):
         self.topmost_var = tk.BooleanVar(value=bool(self.settings.get("topmost", True)))
         self.attributes("-topmost", self.topmost_var.get())
 
+        self.main_frame = ttk.Frame(self)
+        self.main_frame.pack(fill="both", expand=True)
         self._build_top_bar()
-        notebook = ttk.Notebook(self)
+        notebook = ttk.Notebook(self.main_frame)
         notebook.pack(fill="both", expand=True, padx=6, pady=6)
         self.notebook = notebook
         self._build_guide_tab(notebook)
@@ -70,22 +83,27 @@ class KazenaHelper(tk.Tk):
         self._build_reroll_tab(notebook)
         self._build_capture_tab(notebook)
         self._build_cards_tab(notebook)
+        self._build_checklist_tab(notebook)
         self._build_schedule_tab(notebook)
+        self._build_mini_bar()
         try:
             notebook.select(int(self.settings.get("tab", 0)))
         except (tk.TclError, ValueError, TypeError):
             pass
-        notebook.bind("<<NotebookTabChanged>>", lambda _e: self.save_settings())
+        notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.refresh_recommend()
         # 업데이트 찌꺼기 정리와 새 버전 확인은 시작을 막지 않게 뒤에서 한다.
         updater.cleanup_leftovers_async()
         self.after(1500, lambda: self._check_update(manual=False))
+        if self.remote_sync_var.get():
+            # 선택 기능: 원격 데이터는 시작을 막지 않게 뒤에서 조용히 확인한다.
+            self.after(2500, self._sync_remote_data_async)
 
     # ---------- 공통 ----------
     def _build_top_bar(self):
-        bar = ttk.Frame(self)
+        bar = ttk.Frame(self.main_frame)
         bar.pack(fill="x", padx=6, pady=(6, 0))
         ttk.Label(bar, text=f"카제나 헬퍼 v{__version__}", font=FONT_BOLD).pack(side="left")
         self.update_release = None
@@ -96,11 +114,14 @@ class KazenaHelper(tk.Tk):
         ttk.Checkbutton(
             bar, text="항상 위", variable=self.topmost_var, command=self._apply_topmost
         ).pack(side="right")
-        self.update_status = ttk.Label(self, text="", font=("맑은 고딕", 8),
+        ttk.Button(
+            bar, text="미니 모드", command=self._enter_mini
+        ).pack(side="right", padx=(0, 4))
+        self.update_status = ttk.Label(self.main_frame, text="", font=("맑은 고딕", 8),
                                        foreground="#1a7f37", wraplength=540)
         self.update_status.pack(fill="x", padx=6)
         ttk.Label(
-            self,
+            self.main_frame,
             text=f"데이터 기준일 {data.DATA_DATE} · 판단만 돕는 보조 프로그램 (매크로 없음)",
             font=("맑은 고딕", 8),
             foreground="#666666",
@@ -118,11 +139,23 @@ class KazenaHelper(tk.Tk):
                 "geometry": self.geometry(),
                 "scrcpy_path": self.scrcpy_var.get() if hasattr(self, "scrcpy_var") else "",
                 "tab": self.notebook.index("current") if hasattr(self, "notebook") else 0,
+                "split_three": bool(self.split_three_var.get()),
+                "remote_sync": bool(self.remote_sync_var.get()),
+                "checklist": self.checklist,
             }
         )
         try:
             storage.save_json(self.settings_file, self.settings)
         except OSError:
+            pass
+
+    def _on_tab_changed(self, _event=None):
+        self.save_settings()
+        try:
+            if (hasattr(self, "schedule_tab")
+                    and self.notebook.index("current") == self.notebook.index(self.schedule_tab)):
+                self._refresh_schedule_text()
+        except Exception:
             pass
 
     def _on_close(self):
@@ -232,7 +265,8 @@ class KazenaHelper(tk.Tk):
             names = [n for n, t in data.TIER.items() if t == tier]
             lines.append(f"{tier}: " + ", ".join(names))
         lines += [
-            "평가 대기: 달리아(12/2), 에테아(12/23)",
+            "평가 대기: " + (", ".join(
+                n for n, note in data.NOTES.items() if "평가 대기" in note) or "없음"),
             "그 외 전투원은 티어 미확인이라 표시 안 함",
             "",
             "[추천 조합]",
@@ -261,6 +295,7 @@ class KazenaHelper(tk.Tk):
     def _build_owned_tab(self, notebook):
         frame = ttk.Frame(notebook)
         notebook.add(frame, text="👥 보유")
+        self.owned_tab = frame
         ttk.Label(
             frame, text="가지고 있는 전투원을 체크해. 추천 탭에 바로 반영돼.", font=FONT
         ).pack(anchor="w", padx=8, pady=6)
@@ -278,7 +313,7 @@ class KazenaHelper(tk.Tk):
             if not event.delta:
                 return
             try:
-                if self.notebook.index("current") != 1:
+                if self.notebook.index("current") != self.notebook.index(self.owned_tab):
                     return
             except Exception:
                 return
@@ -435,6 +470,17 @@ class KazenaHelper(tk.Tk):
         self.ocr_button.pack(side="left", padx=2)
         ttk.Button(row, text="영역 초기화", command=self._clear_region).pack(side="left", padx=2)
 
+        opts_row = ttk.Frame(frame)
+        opts_row.pack(fill="x", padx=8, pady=(0, 4))
+        ttk.Checkbutton(
+            opts_row, text="3칸 분할 인식 (번뜩임·선택지)",
+            variable=self.split_three_var, command=self.save_settings,
+        ).pack(side="left")
+        ttk.Label(
+            opts_row, text="각 칸을 따로 읽어 글자 섞임을 줄여. 못 찾으면 전체로 다시 읽어.",
+            font=("맑은 고딕", 8), foreground="#666666",
+        ).pack(side="left", padx=6)
+
         manual = ttk.LabelFrame(frame, text="수동 입력 (OCR이 안 될 때)")
         manual.pack(fill="x", padx=8, pady=4)
         ttk.Label(
@@ -458,6 +504,7 @@ class KazenaHelper(tk.Tk):
             "1. scrcpy 미러링 창 띄우기 (직접 켠 것도 모델명 제목으로 찾아)",
             "2. 선택지가 뜬 화면에서 '미러링 창 캡처'",
             "3. 필요하면 드래그로 영역 좁히고 '인식해서 1순위 정하기'",
+            "   선택지가 3칸으로 나뉜 화면이면 '3칸 분할 인식'을 켜줘",
             "",
             "인식이 틀리면 '캡처 저장'으로 저장한 PNG를 보내줘. 그걸로 맞출게.",
         ])
@@ -561,38 +608,57 @@ class KazenaHelper(tk.Tk):
         self.preview_canvas.delete("region")
         self.capture_status.configure(text="영역을 초기화했어. 전체 화면을 읽을게.")
 
-    def _run_ocr(self):
+    def _check_targets(self):
+        return set(self.checklist.get("favorite_combatants", [])) | set(
+            self.checklist.get("target_cards", []))
+
+    @staticmethod
+    def _ocr_with_split(image, split, owned, targets):
+        """(텍스트, 엔진, 3칸 분할 사용 여부). 분할 결과가 비면 전체로 재시도."""
+        def probe(text):
+            return bool(matching.rank_choices(
+                text, owned=owned, card_info=cards.CARD_INFO, targets=targets)["choices"])
+
+        return ocr.ocr_with_split(image, split, probe=probe)
+
+    def _run_ocr(self, mini=False):
+        status_label = self.mini_status if mini else self.capture_status
         if self.capture_image is None:
-            self.capture_status.configure(text="먼저 캡처하거나 이미지를 열어줘.")
+            status_label.configure(text="먼저 캡처하거나 이미지를 열어줘.")
             return
         image = self.capture_image
         if self.capture_region:
             image = image.crop(*self.capture_region)
         self.ocr_button.configure(state="disabled")
-        self.capture_status.configure(text="인식 중…")
+        status_label.configure(text="인식 중…")
 
         # 작업 스레드에서 tkinter를 직접 건드리면 윈도우에서 죽을 수 있어
         # 결과는 큐로 넘기고 메인 스레드가 폴링해서 반영한다.
         result_queue = queue.Queue()
+        split = bool(self.split_three_var.get())
+        owned = set(self.owned)
+        targets = self._check_targets()
 
         def work():
             try:
-                text, engine = ocr.ocr_image(image)
-                result_queue.put((True, text, engine))
+                text, engine, used_split = self._ocr_with_split(
+                    image, split, owned, targets)
+                result_queue.put((True, text, engine, used_split))
             except (ocr.OcrUnavailable, ocr.OcrFailed) as exc:
-                result_queue.put((False, str(exc), ""))
+                result_queue.put((False, str(exc), "", False))
             except Exception as exc:  # 예상 못 한 오류도 화면에 알린다
-                result_queue.put((False, f"인식 중 오류: {exc}", ""))
+                result_queue.put((False, f"인식 중 오류: {exc}", "", False))
 
         def poll():
             try:
-                ok, payload, engine = result_queue.get_nowait()
+                ok, payload, engine, used_split = result_queue.get_nowait()
             except queue.Empty:
                 self.after(100, poll)
                 return
             self.ocr_button.configure(state="normal")
             if not ok:
                 self.capture_status.configure(text=payload)
+                self.mini_status.configure(text=payload)
                 self.pick_label.configure(text="인식 불가 (미확인)", foreground="#cf222e")
                 self._fill_text(self.capture_result, [
                     payload,
@@ -601,7 +667,9 @@ class KazenaHelper(tk.Tk):
                     "카드 이름이 헷갈리면 🃏 카드 탭에서 전투원별 카드를 확인해줘.",
                 ])
                 return
-            self.capture_status.configure(text=f"인식 완료 ({engine}).")
+            note = " · 3칸 분할" if used_split else ""
+            self.capture_status.configure(text=f"인식 완료 ({engine}{note}).")
+            self.mini_status.configure(text=f"인식 완료 ({engine}{note}).")
             self._show_ranking(payload, ocr_text=payload)
 
         threading.Thread(target=work, daemon=True).start()
@@ -615,7 +683,10 @@ class KazenaHelper(tk.Tk):
         self._show_ranking(text, ocr_text=None)
 
     def _show_ranking(self, text, ocr_text):
-        result = matching.rank_choices(text, owned=self.owned, card_info=cards.CARD_INFO)
+        result = matching.rank_choices(
+            text, owned=self.owned, card_info=cards.CARD_INFO,
+            targets=self._check_targets())
+        self._last_result = result
         pick = result["pick"]
         if pick:
             self.pick_label.configure(
@@ -623,6 +694,7 @@ class KazenaHelper(tk.Tk):
             )
         else:
             self.pick_label.configure(text="1순위 판정 불가 (미확인)", foreground="#cf222e")
+        self._update_mini_labels(result)
         lines = [result["note"], ""]
         if result["choices"]:
             lines.append("[선택지 순위]")
@@ -695,18 +767,23 @@ class KazenaHelper(tk.Tk):
                 "티어·조합은 가이드 탭을 봐줘.",
             ])
             return
-        lines = [f"{name} ({data.JOB_OF[name]})", ""]
+        meta = [data.JOB_OF[name]]
+        if info.get("element"):
+            meta.append(str(info["element"]))
+        if info.get("rarity"):
+            meta.append(str(info["rarity"]))
+        lines = [f"{name} ({' · '.join(meta)})", ""]
         if info.get("play"):
             lines += ["[핵심 운용]", info["play"], ""]
         if info.get("cards"):
-            lines.append("[확인된 고유 카드]")
+            lines.append("[확인된 카드]")
             for card_name in info["cards"]:
                 tag = cards.CARD_INFO.get(card_name, {}).get("tag")
                 lines.append(f"· {card_name}" + (f" — {tag}" if tag else ""))
-            lines.append("※ 전체 카드 전수는 미확인. 확인된 기본·고유 카드만 적었어.")
+            lines.append("※ 전체 카드 전수는 미확인. 확인된 기본·고유 카드와 에고 스킬만 적었어.")
             lines.append("")
         lines.append("[번뜩임 BEST]")
-        lines.append(info.get("best") or "슬롯별 BEST는 원본 페이지에 있지만 세부 선택지가 이미지 UI라 앱에는 안 실었어. 출처 링크에서 확인해줘.")
+        lines.append(info.get("best") or "슬롯별 BEST는 원본 페이지에서 확인해줘. 앱에는 본문으로 확인된 카드·세이브 데이터 추천만 실었어.")
         lines.append("BEST는 같은 슬롯 카드 중 가장 좋은 선택이라는 뜻이고, 파티와 AP에 따라 달라져.")
         lines.append("")
         lines.append("[세이브 데이터 추천]")
@@ -714,31 +791,194 @@ class KazenaHelper(tk.Tk):
         lines += ["", f"출처: {info['source']} (Updated {info['updated']})"]
         self._fill_text(self.card_detail, lines)
 
+    # ---------- 체크리스트 / 즐겨찾기 ----------
+    def _build_checklist_tab(self, notebook):
+        frame = ttk.Frame(notebook)
+        notebook.add(frame, text="✅ 체크")
+        ttk.Label(
+            frame,
+            text="카오스에서 노릴 목표 카드(번뜩임)와 즐겨 쓰는 전투원을 체크해 둬. "
+                 "인식 결과에 체크 표시가 붙고 설정에 저장돼.",
+            font=FONT, wraplength=520,
+        ).pack(anchor="w", padx=8, pady=(6, 2))
+
+        preset = ttk.LabelFrame(frame, text="파티 프리셋 (즐겨찾기 채우기)")
+        preset.pack(fill="x", padx=8, pady=4)
+        preset_row = ttk.Frame(preset)
+        preset_row.pack(fill="x", padx=4, pady=4)
+        for item in data.PARTY_PRESETS:
+            ttk.Button(
+                preset_row, text=item["name"],
+                command=lambda members=item["members"]: self._apply_party_preset(members),
+            ).pack(side="left", padx=2)
+        ttk.Button(
+            preset_row, text="체크 비우기", command=self._clear_checklist
+        ).pack(side="left", padx=2)
+
+        body = ttk.Frame(frame)
+        body.pack(fill="both", expand=True, padx=8, pady=6)
+
+        fav_col = ttk.Frame(body)
+        fav_col.pack(side="left", fill="both", expand=True)
+        ttk.Label(fav_col, text="즐겨찾기 전투원 (여러 개 선택)", font=FONT_BOLD).pack(anchor="w")
+        self.fav_listbox = tk.Listbox(
+            fav_col, font=FONT, exportselection=False, selectmode="multiple", height=10
+        )
+        fav_scroll = ttk.Scrollbar(fav_col, orient="vertical", command=self.fav_listbox.yview)
+        self.fav_listbox.configure(yscrollcommand=fav_scroll.set)
+        self._fav_names = list(data.ALL_COMBATANTS)
+        favorites = set(self.checklist.get("favorite_combatants", []))
+        for idx, name in enumerate(self._fav_names):
+            label = name + (f" [{data.TIER[name]}]" if name in data.TIER else "")
+            self.fav_listbox.insert("end", label)
+            if name in favorites:
+                self.fav_listbox.selection_set(idx)
+        self.fav_listbox.pack(side="left", fill="both", expand=True)
+        fav_scroll.pack(side="left", fill="y")
+        self.fav_listbox.bind("<<ListboxSelect>>", self._checklist_changed)
+
+        card_col = ttk.Frame(body)
+        card_col.pack(side="left", fill="both", expand=True, padx=(8, 0))
+        ttk.Label(card_col, text="목표 카드·번뜩임 (여러 개 선택)", font=FONT_BOLD).pack(anchor="w")
+        self.target_listbox = tk.Listbox(
+            card_col, font=FONT, exportselection=False, selectmode="multiple", height=10
+        )
+        target_scroll = ttk.Scrollbar(
+            card_col, orient="vertical", command=self.target_listbox.yview
+        )
+        self.target_listbox.configure(yscrollcommand=target_scroll.set)
+        self._target_names = sorted(cards.CARD_INFO.keys())
+        targets = set(self.checklist.get("target_cards", []))
+        for idx, name in enumerate(self._target_names):
+            owner = cards.CARD_INFO.get(name, {}).get("owner", "")
+            self.target_listbox.insert("end", name + (f" ({owner})" if owner else ""))
+            if name in targets:
+                self.target_listbox.selection_set(idx)
+        self.target_listbox.pack(side="left", fill="both", expand=True)
+        target_scroll.pack(side="left", fill="y")
+        self.target_listbox.bind("<<ListboxSelect>>", self._checklist_changed)
+        ttk.Label(
+            frame,
+            text="체크는 판정 점수를 바꾸지 않고 이유에 '체크리스트' 표시만 붙여. "
+                 "프리셋은 일반적인 조합 예시라 자유롭게 바꿔도 돼.",
+            font=("맑은 고딕", 8), foreground="#666666", wraplength=520,
+        ).pack(anchor="w", padx=8, pady=(0, 6))
+
+    def _checklist_changed(self, _event=None):
+        favorites = [self._fav_names[i] for i in self.fav_listbox.curselection()
+                     if i < len(self._fav_names)]
+        targets = [self._target_names[i] for i in self.target_listbox.curselection()
+                   if i < len(self._target_names)]
+        self.checklist = storage.normalize_checklist(
+            {"favorite_combatants": favorites, "target_cards": targets},
+            set(data.ALL_COMBATANTS), set(cards.CARD_INFO),
+        )
+        self.save_settings()
+
+    def _apply_party_preset(self, members):
+        wanted = set(members)
+        self.fav_listbox.selection_clear(0, "end")
+        for idx, name in enumerate(self._fav_names):
+            if name in wanted:
+                self.fav_listbox.selection_set(idx)
+        self._checklist_changed()
+
+    def _clear_checklist(self):
+        self.fav_listbox.selection_clear(0, "end")
+        self.target_listbox.selection_clear(0, "end")
+        self._checklist_changed()
+
+    # ---------- 미니 모드 ----------
+    def _build_mini_bar(self):
+        self.mini_frame = ttk.Frame(self)
+        top = ttk.Frame(self.mini_frame)
+        top.pack(fill="x", padx=6, pady=(6, 2))
+        ttk.Label(top, text="카제나 헬퍼 미니", font=FONT_BOLD).pack(side="left")
+        ttk.Button(top, text="펼치기", command=self._exit_mini).pack(side="right")
+        ttk.Button(top, text="인식", command=self._mini_recognize).pack(side="right", padx=4)
+        self.mini_pick = ttk.Label(
+            self.mini_frame, text="1순위: 아직 없음",
+            font=("맑은 고딕", 13, "bold"), wraplength=360,
+        )
+        self.mini_pick.pack(anchor="w", padx=6)
+        self.mini_reason = ttk.Label(
+            self.mini_frame, text="인식 버튼을 누르면 미러링 창을 읽어줘.",
+            font=("맑은 고딕", 9), foreground="#666666", wraplength=360,
+        )
+        self.mini_reason.pack(anchor="w", padx=6, pady=(0, 2))
+        self.mini_status = ttk.Label(
+            self.mini_frame, text="", font=("맑은 고딕", 8),
+            foreground="#1a7f37", wraplength=360,
+        )
+        self.mini_status.pack(anchor="w", padx=6, pady=(0, 6))
+
+    def _update_mini_labels(self, result):
+        if not hasattr(self, "mini_pick"):
+            return
+        pick = result.get("pick") if isinstance(result, dict) else None
+        if pick:
+            self.mini_pick.configure(
+                text=f"1순위: {pick['name']} ({pick['kind']})", foreground="#1a7f37")
+            reasons = pick.get("reasons") or []
+            reason = reasons[0] if reasons else (result.get("note") or "")
+            self.mini_reason.configure(text=reason)
+        else:
+            self.mini_pick.configure(text="1순위 판정 불가 (미확인)", foreground="#cf222e")
+            note = result.get("note", "") if isinstance(result, dict) else ""
+            self.mini_reason.configure(text=note)
+
+    def _enter_mini(self):
+        if self.mini_mode:
+            return
+        self._normal_geometry = self.geometry()
+        self.main_frame.pack_forget()
+        self.mini_frame.pack(fill="both", expand=True)
+        self.mini_mode = True
+        self.attributes("-topmost", True)
+        self.minsize(320, 120)
+        try:
+            self.geometry("400x165")
+        except tk.TclError:
+            pass
+        if self._last_result:
+            self._update_mini_labels(self._last_result)
+
+    def _exit_mini(self):
+        if not self.mini_mode:
+            return
+        self.mini_frame.pack_forget()
+        self.main_frame.pack(fill="both", expand=True)
+        self.mini_mode = False
+        self.attributes("-topmost", self.topmost_var.get())
+        self.minsize(440, 520)
+        if self._normal_geometry:
+            try:
+                self.geometry(self._normal_geometry)
+            except tk.TclError:
+                pass
+
+    def _mini_recognize(self):
+        try:
+            image = capture.capture_mirror_window()
+        except (capture.CaptureError, imaging.ImageError, OSError, ValueError) as exc:
+            self.mini_status.configure(text=str(exc))
+            return
+        self._set_capture_image(image, "미러링 창")
+        self._run_ocr(mini=True)
+
     # ---------- 일정·쿠폰 / scrcpy ----------
     def _build_schedule_tab(self, notebook):
         frame = ttk.Frame(notebook)
         notebook.add(frame, text="📅 일정")
+        self.schedule_tab = frame
 
         text = tk.Text(frame, font=FONT, wrap="word", height=16, padx=8, pady=8)
         text.pack(fill="both", expand=True, padx=8, pady=(8, 4))
-        lines = ["[쿠폰]"]
-        for coupon in data.COUPONS:
-            expired = ""
-            try:
-                if datetime.date.today() > datetime.date.fromisoformat(coupon["until_date"]):
-                    expired = " [기간 지남 — 사용 불가]"
-            except (KeyError, ValueError):
-                pass
-            lines += [
-                f"· {coupon['code']} — {coupon['reward']} ({coupon['until']}){expired}",
-                f"   등록: {coupon['how']}",
-                f"   주의: {coupon['warn']}",
-            ]
-        lines += ["", "[시즌6 픽업 일정]"]
-        for when, what in data.SCHEDULE:
-            lines.append(f"· {when}: {what}")
-        lines += ["", data.DATA_SOURCE]
-        self._fill_text(text, lines)
+        text.tag_configure("head", font=FONT_BOLD)
+        text.tag_configure("urgent", foreground="#cf222e", font=FONT_BOLD)
+        text.tag_configure("closed", foreground="#8c959f")
+        self.schedule_text = text
+        self._refresh_schedule_text()
 
         box = ttk.LabelFrame(frame, text="scrcpy 미러링 (화면만 띄움, 조작 없음)")
         box.pack(fill="x", padx=8, pady=8)
@@ -752,15 +992,55 @@ class KazenaHelper(tk.Tk):
 
         update_box = ttk.LabelFrame(frame, text=f"자동 업데이트 (지금 v{__version__})")
         update_box.pack(fill="x", padx=8, pady=(0, 8))
+        update_row = ttk.Frame(update_box)
+        update_row.pack(fill="x")
         ttk.Button(
-            update_box, text="지금 확인", command=lambda: self._check_update(manual=True)
+            update_row, text="지금 확인", command=lambda: self._check_update(manual=True)
         ).pack(side="right", padx=6, pady=6)
         ttk.Label(
-            update_box,
+            update_row,
             text="시작할 때 새 버전을 확인하고, 있으면 위쪽 버튼으로 교체 후 재시작해. "
                  "EXE로 실행할 때만 교체돼.",
             font=("맑은 고딕", 8), foreground="#666666", wraplength=400,
         ).pack(side="left", padx=6, pady=6)
+        ttk.Checkbutton(
+            update_box,
+            text="원격 데이터 확인 (선택 · 시작 시 백그라운드, SHA-256 검증)",
+            variable=self.remote_sync_var, command=self.save_settings,
+        ).pack(anchor="w", padx=6, pady=(0, 6))
+
+    def _refresh_schedule_text(self):
+        text = self.schedule_text
+        text.configure(state="normal")
+        text.delete("1.0", "end")
+        for line, style in schedule.build_schedule_lines(data.GAME_DATA):
+            if style:
+                text.insert("end", line + "\n", style)
+            else:
+                text.insert("end", line + "\n")
+        text.configure(state="disabled")
+
+    def _sync_remote_data_async(self):
+        if not self.remote_sync_var.get():
+            return
+        result_queue = queue.Queue()
+
+        def work():
+            result_queue.put(remote_data.sync())
+
+        def poll():
+            try:
+                result = result_queue.get_nowait()
+            except queue.Empty:
+                self.after(200, poll)
+                return
+            if result.get("status") == "updated":
+                self.update_status.configure(
+                    text=result.get("message", ""), foreground="#1a7f37")
+            # 실패·오프라인·검증 실패는 조용히 넘어간다(번들 데이터 유지).
+
+        threading.Thread(target=work, daemon=True).start()
+        self.after(200, poll)
 
     def _browse_scrcpy(self):
         path = filedialog.askopenfilename(

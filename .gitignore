@@ -8,3 +8,6 @@ preview/
 *.muse-github-snapshot-sync.json.tmp-*
 kazena-helper-settings.json
 kazena-helper-settings.json.bak
+kazena-helper-game-data.json
+kazena-helper-game-data.json.bak
+kazena-helper-game-data.json.tmp

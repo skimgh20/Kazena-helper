@@ -2,6 +2,14 @@
 
 게임 조작은 하지 않는다. 창을 찾아 픽셀을 읽어올 뿐이다.
 Windows가 아닌 환경에서는 CaptureError로 솔직히 안내한다.
+
+scrcpy 미러링 창 판별:
+- 헬퍼가 실행한 창 제목(``scrcpy - 카제나 미러링``)이 가장 우선
+- 그다음은 SDL_app 클래스이면서 제목이 기기 모델명(SM-S942N 형태),
+  ``scrcpy``, 또는 ``카제나 미러링``인 창만 미러링 창으로 본다.
+  다른 SDL 기반 게임·에뮬레이터는 고르지 않는다.
+- 직접 실행한 scrcpy 창도 기본 제목이 기기 모델명이라 위 기준으로 찾는다.
+- 최소화된 창은 뒤로 미룬다. 최소화된 창만 있으면 복원하라고 명확히 안내한다.
 """
 
 import os
@@ -11,10 +19,23 @@ import sys
 
 from . import imaging
 
-# 헬퍼에서 scrcpy를 실행할 때 붙이는 창 제목. 직접 실행한 scrcpy 창은
-# 제목이 기기 모델명일 수 있어, 그 경우엔 전체 화면 캡처로 안내한다.
+# 헬퍼가 scrcpy를 실행할 때 붙이는 창 제목.
 MIRROR_WINDOW_TITLE = "scrcpy - 카제나 미러링"
+# scrcpy 미러링 창 제목에 나타나는 힌트(대소문자 무시).
 TITLE_HINTS = ("scrcpy", "카제나 미러링")
+# scrcpy 기본 창 제목은 기기의 제품 모델명(예: SM-S942N)이다.
+MODEL_RE = re.compile(r"[A-Z]{2}-[A-Z0-9]{4,}")
+
+
+def is_mirror_title(title):
+    """제목이 scrcpy 미러링 창 제목 후보인지."""
+    text = (title or "").strip()
+    if not text:
+        return False
+    if MODEL_RE.fullmatch(text):
+        return True
+    lowered = text.lower()
+    return any(hint.lower() in lowered for hint in TITLE_HINTS)
 
 
 class CaptureError(Exception):
@@ -26,23 +47,32 @@ def is_windows():
 
 
 def _window_info(entry):
-    """(hwnd, 제목[, 클래스, 너비, 높이])를 dict로 정규화한다."""
+    """(hwnd, 제목[, 클래스, 너비, 높이[, 최소화]])를 dict로 정규화한다."""
     hwnd, title = entry[0], entry[1]
     cls = entry[2] if len(entry) > 2 else ""
     width = entry[3] if len(entry) > 3 else 0
     height = entry[4] if len(entry) > 4 else 0
+    iconic = bool(entry[5]) if len(entry) > 5 else False
     return {"hwnd": hwnd, "title": title, "cls": cls,
-            "area": max(width, 0) * max(height, 0)}
+            "area": max(width, 0) * max(height, 0), "iconic": iconic}
+
+
+def _best_window(candidates):
+    """최소화되지 않은 창을 먼저, 그다음 넓은 창을 고른다."""
+    best = min(candidates, key=lambda i: (1 if i["iconic"] else 0, -i["area"]))
+    return (best["hwnd"], best["title"])
 
 
 def pick_window(windows):
     """창 목록에서 미러링 창을 고른다. 없으면 None. (hwnd, 제목) 반환.
 
-    순수 함수라 테스트 가능. 우선순위:
+    순수 함수라 테스트 가능. 우선순위(각 단계에서 최소화된 창은 뒤로):
     1) 헬퍼가 붙인 제목
-    2) SDL 창(scrcpy 미러링 창 클래스 SDL_app) 중 가장 큰 것
+    2) SDL_app 클래스 + 미러링 제목 힌트(모델명/scrcpy/카제나 미러링)
     3) 기기 모델명 제목(SM-S942N 형태) 중 가장 큰 것
-    콘솔 창(ConsoleWindowClass, 제목 'scrcpy - 모델명')은 제외한다.
+    4) '카제나 미러링'이 들어간 기타 제목
+    콘솔 창(ConsoleWindowClass, 제목 'scrcpy - 모델명')과 브라우저·탐색기는 제외한다.
+    다른 SDL 기반 게임·에뮬레이터는 2)의 제목 조건을 못 맞혀 채택되지 않는다.
     """
     infos = [_window_info(w) for w in windows]
     # 브라우저 탭/탐색기 폴더 제목에 scrcpy가 들어간 경우 오인 방지
@@ -54,19 +84,18 @@ def pick_window(windows):
     ]
     exact = [i for i in infos if i["title"] == MIRROR_WINDOW_TITLE]
     if exact:
-        return (exact[0]["hwnd"], exact[0]["title"])
-    sdl = [i for i in infos if i["cls"] == "SDL_app"]
+        return _best_window(exact)
+    sdl = [i for i in infos
+           if i["cls"] == "SDL_app" and is_mirror_title(i["title"])]
     if sdl:
-        best = max(sdl, key=lambda i: i["area"])
-        return (best["hwnd"], best["title"])
+        return _best_window(sdl)
     model = [i for i in infos
-             if re.fullmatch(r"[A-Z]{2}-[A-Z0-9]{4,}", i["title"].strip())]
+             if MODEL_RE.fullmatch(i["title"].strip())]
     if model:
-        best = max(model, key=lambda i: i["area"])
-        return (best["hwnd"], best["title"])
-    for i in infos:
-        if "카제나 미러링" in i["title"]:
-            return (i["hwnd"], i["title"])
+        return _best_window(model)
+    hinted = [i for i in infos if "카제나 미러링" in i["title"]]
+    if hinted:
+        return _best_window(hinted)
     return None
 
 
@@ -92,6 +121,8 @@ def _user32():
     user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     user32.IsWindowVisible.restype = wintypes.BOOL
     user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.IsIconic.argtypes = [wintypes.HWND]
     user32.GetWindowTextLengthW.restype = ctypes.c_int
     user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
     user32.GetWindowTextW.restype = ctypes.c_int
@@ -144,7 +175,7 @@ def set_dpi_awareness():
 
 
 def list_windows():
-    """보이는 창 목록 [(hwnd, 제목, 클래스, 너비, 높이)]. Windows 전용."""
+    """보이는 창 목록 [(hwnd, 제목, 클래스, 너비, 높이, 최소화여부)]. Windows 전용."""
     user32 = _user32()
     import ctypes
     from ctypes import wintypes
@@ -170,7 +201,8 @@ def list_windows():
         if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
             width = rect.right - rect.left
             height = rect.bottom - rect.top
-        found.append((int(hwnd), title, cls_buf.value, width, height))
+        iconic = bool(user32.IsIconic(hwnd))
+        found.append((int(hwnd), title, cls_buf.value, width, height, iconic))
         return True
 
     user32.EnumWindows(callback, 0)
@@ -190,6 +222,10 @@ def _window_rect(user32, hwnd):
     import ctypes
     from ctypes import wintypes
 
+    if user32.IsIconic(hwnd):
+        raise CaptureError(
+            "미러링 창이 최소화돼 있어. 작업 표시줄에서 창을 복원한 뒤 다시 캡처해줘."
+        )
     rect = wintypes.RECT()
     if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
         raise CaptureError("창 위치를 못 읽었어. 미러링 창이 닫혔는지 확인해줘.")
@@ -306,8 +342,9 @@ def capture_mirror_window():
     found = find_mirror_window()
     if found is None:
         raise CaptureError(
-            "미러링 창을 못 찾았어. scrcpy 미러링 창(기기 모델명 제목)이 떠 있는지 확인하거나, "
-            "일정·쿠폰 탭의 '미러링 실행'으로 켜줘. 전체 화면 캡처도 쓸 수 있어."
+            "미러링 창을 못 찾았어. scrcpy 미러링 창(기기 모델명 제목 또는 헬퍼가 실행한 창)이 "
+            "떠 있는지 확인하거나, 📅 일정 탭의 '미러링 실행'으로 켜줘. "
+            "다른 SDL 게임 창은 미러링 창으로 보지 않아. 전체 화면 캡처도 쓸 수 있어."
         )
     hwnd, _title = found
     left, top, width, height = _window_rect(user32, hwnd)

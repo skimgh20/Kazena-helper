@@ -11,16 +11,20 @@ python --version || goto :error
 python -c "import tkinter" || goto :tk_error
 
 echo.
-echo [1/3] 테스트 실행
+echo [1/4] 데이터 검증
+python scripts\validate_data.py || goto :error
+
+echo.
+echo [2/4] 테스트 실행
 python -m unittest discover -s tests -v || goto :error
 
 echo.
-echo [2/3] PyInstaller 설치/업데이트
+echo [3/4] PyInstaller 설치/업데이트
 python -m pip install --upgrade pip pyinstaller || goto :error
 
 echo.
-echo [3/3] EXE 빌드
-python -m PyInstaller --noconfirm --clean --onefile --windowed --noconsole --name Kazena-Helper main.py || goto :error
+echo [4/4] EXE 빌드
+python -m PyInstaller --noconfirm --clean --onefile --windowed --noconsole --name Kazena-Helper --add-data "kazena_helper/data/game_data.json;kazena_helper/data" --add-data "kazena_helper/data/sync_manifest.json;kazena_helper/data" main.py || goto :error
 
 echo.
 echo 완료: dist\Kazena-Helper.exe

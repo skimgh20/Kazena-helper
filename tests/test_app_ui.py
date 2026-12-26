@@ -7,18 +7,28 @@
 import os
 import sys
 import tempfile
-import tkinter as tk
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from kazena_helper import app as app_module
+# tkinter(libtk)가 없는 헤드리스 환경에서도 discover가 깨지지 않게 건너뛴다.
+try:
+    import tkinter as tk
+    from kazena_helper import app as app_module
+    _UI_IMPORT_ERROR = None
+except Exception as _exc:  # ImportError, OSError(libtk 없음) 등
+    tk = None
+    app_module = None
+    _UI_IMPORT_ERROR = _exc
+
 from kazena_helper import capture, storage
 
 
 class AppUiTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if app_module is None:
+            raise unittest.SkipTest(f"tkinter 사용 불가: {_UI_IMPORT_ERROR}")
         cls.tmp = tempfile.TemporaryDirectory()
         cls._orig_settings_path = app_module.settings_path
         settings_file = os.path.join(cls.tmp.name, "settings.json")
@@ -38,8 +48,9 @@ class AppUiTest(unittest.TestCase):
         app_module.settings_path = cls._orig_settings_path
         cls.tmp.cleanup()
 
-    def test_seven_tabs(self):
-        self.assertEqual(self.app.notebook.index("end"), 7)
+    def test_tabs(self):
+        # 가이드·보유·추천·리세·인식·카드·체크·일정 = 8탭
+        self.assertEqual(self.app.notebook.index("end"), 8)
 
     def test_capture_without_window_shows_guidance(self):
         if capture.is_windows():
@@ -109,6 +120,29 @@ class AppUiTest(unittest.TestCase):
             f.write("{깨짐")
         recovered = storage.load_json(path, {})
         self.assertEqual(recovered.get("owned"), ["베로니카"])
+
+    def test_checklist_preset_persists(self):
+        self.app._apply_party_preset(["메이린", "베로니카", "레이"])
+        self.assertEqual(set(self.app.checklist["favorite_combatants"]),
+                         {"메이린", "베로니카", "레이"})
+        saved = storage.load_json(self.settings_file, {})
+        self.assertIn("메이린", saved.get("checklist", {}).get("favorite_combatants", []))
+
+    def test_mini_mode_toggle(self):
+        self.app._enter_mini()
+        self.assertTrue(self.app.mini_mode)
+        self.app._exit_mini()
+        self.assertFalse(self.app.mini_mode)
+
+    def test_schedule_tab_has_coupon_and_d_day(self):
+        self.app._refresh_schedule_text()
+        text = self.app.schedule_text.get("1.0", "end")
+        self.assertIn("ROAD2027MAP", text)
+        self.assertIn("시즌6 픽업 일정", text)
+
+    def test_capture_tab_has_split_toggle(self):
+        self.assertIsNotNone(self.app.split_three_var)
+        self.assertIn(self.app.split_three_var.get(), (True, False))
 
 
 if __name__ == "__main__":

@@ -108,7 +108,7 @@ def match_names(text, names):
     return results
 
 
-def _combatant_choice(match, owned):
+def _combatant_choice(match, owned, targets=()):
     name = match["name"]
     score = 0
     reasons = []
@@ -135,6 +135,8 @@ def _combatant_choice(match, owned):
             reasons.append("얻으면 조합 완성: " + ", ".join(new_combos))
     if not match["exact"]:
         reasons.append(f"오인식 추정 매칭 ('{match['matched']}')")
+    if name in targets:
+        reasons.append("체크리스트 즐겨찾기 전투원")
     return {
         "kind": "전투원",
         "name": name,
@@ -145,7 +147,7 @@ def _combatant_choice(match, owned):
     }
 
 
-def _card_choice(match, card_info):
+def _card_choice(match, card_info, targets=()):
     name = match["name"]
     info = card_info.get(name, {})
     score = 0
@@ -171,6 +173,8 @@ def _card_choice(match, card_info):
         reasons.append("카드 추천 데이터 미확인")
     if not match["exact"]:
         reasons.append(f"오인식 추정 매칭 ('{match['matched']}')")
+    if name in targets:
+        reasons.append("체크리스트 목표 카드")
     return {
         "kind": "카드",
         "name": name,
@@ -181,15 +185,17 @@ def _card_choice(match, card_info):
     }
 
 
-def rank_choices(text, owned=(), card_info=None):
+def rank_choices(text, owned=(), card_info=None, targets=()):
     """인식 텍스트 속 선택지들을 비교해 순위를 매긴다.
 
+    targets: 체크리스트에 담아 둔 전투원·카드 이름(있으면 이유에 표시만 한다).
     반환 dict:
       choices: 점수순 선택지 목록 (kind/name/score/reasons/known)
       pick: 1순위 선택지 또는 None (근거가 없으면 None = 미확인)
       note: 판정 설명
     """
     owned = set(owned)
+    targets = set(targets or ())
     card_info = card_info or {}
     combatant_matches = match_names(text, data.ALL_COMBATANTS)
     # 구 표기 별칭(예: 숨 고르기)도 정식 이름으로 판정한다.
@@ -218,8 +224,8 @@ def rank_choices(text, owned=(), card_info=None):
         seen_cards.add(cm["name"])
         deduped.append(cm)
     card_matches = deduped
-    choices = [_combatant_choice(m, owned) for m in combatant_matches]
-    choices += [_card_choice(m, card_info) for m in card_matches]
+    choices = [_combatant_choice(m, owned, targets) for m in combatant_matches]
+    choices += [_card_choice(m, card_info, targets) for m in card_matches]
     choices.sort(key=lambda c: (-c["score"], c["name"]))
 
     if not choices:
@@ -246,6 +252,18 @@ def rank_choices(text, owned=(), card_info=None):
                 )
         else:
             note = "찾은 이름은 있지만 추천 근거 데이터가 없어서 1순위를 정할 수 없어 (미확인)."
+        negative = [c for c in choices if c["known"] and c["score"] < 0]
+        unknown = [c for c in choices if not c["known"]]
+        if negative and unknown and not (top["known"] and top["score"] < 0):
+            # 음수 점수의 알려진 항목과 미확인 항목이 섞였을 때 경고를 짧게 남긴다.
+            parts = []
+            bad_combatants = [c["name"] for c in negative if c["kind"] == "전투원"]
+            bad_cards = [c["name"] for c in negative if c["kind"] == "카드"]
+            if bad_combatants:
+                parts.append("전투원 " + ", ".join(bad_combatants) + " → 리세 고민 판정")
+            if bad_cards:
+                parts.append("카드 " + ", ".join(bad_cards) + " → 세이브 데이터 제거 추천")
+            note += " 참고: " + " / ".join(parts) + "이야."
         return {"choices": choices, "pick": None, "note": note}
     tied = [c for c in choices if c["score"] == top["score"]]
     if len(tied) > 1:

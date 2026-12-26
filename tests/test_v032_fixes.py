@@ -1,4 +1,4 @@
-"""달래 재검수 v0.3.1 회귀 N-1/N-2/N-3/N-5 재현 테스트."""
+"""v0.3.2 점검 회귀 N-1/N-2/N-3/N-5 재현 테스트."""
 import os
 import tempfile
 import unittest
