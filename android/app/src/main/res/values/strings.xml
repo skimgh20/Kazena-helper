@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">카제나 헬퍼 모바일</string>
+    <string name="overlay_channel_name">화면 인식 대기</string>
+    <string name="overlay_notification_title">카제나 헬퍼 오버레이</string>
+    <string name="overlay_notification_text">플로팅 버블을 누르면 화면에서 선택지를 읽어 1순위 추천을 띄워</string>
+    <string name="overlay_notification_stop">끄기</string>
+</resources>

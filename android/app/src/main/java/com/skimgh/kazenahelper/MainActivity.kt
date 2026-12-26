@@ -1,0 +1,1259 @@
+package com.skimgh.kazenahelper
+
+import android.Manifest
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import java.time.LocalDate
+import java.util.concurrent.Executors
+
+class MainActivity : AppCompatActivity() {
+
+    companion object {
+        /** 앱 시작 시 백그라운드 자동 동기화(하루 1회). 단위 테스트에서는 끈다. */
+        var autoSyncEnabled: Boolean = true
+    }
+
+    private lateinit var repository: DataRepository
+    private lateinit var checklistStore: ChecklistStore
+
+    private var data: GameData? = null
+    private var dataFromCache = false
+    private var checklist: ChecklistRules.Checklist = ChecklistRules.Checklist()
+
+    private var currentTab = 0
+    private var syncMessage: String? = null
+    private var syncOk = true
+    private var syncRunning = false
+    private var pendingStartAfterNotif = false
+
+    // 탭 안 상태(탭을 다시 그려도 유지)
+    private var combatSearch = ""
+    private var jobFilter = "전체"
+    private var rankFilter = "전체"
+    private var elementFilter = "전체"
+    private var expandedCombatant: String? = null
+    private var cardSearch = ""
+
+    // 수동 판정(홈 탭)
+    private var manualResult: Matching.RankResult? = null
+    private var manualOcrText: String? = null
+    private var manualError: String? = null
+    private var manualLoading = false
+
+    // 지금 화면에 붙어 있는 하위 컨테이너(부분 갱신용)
+    private var combatListHolder: LinearLayout? = null
+    private var checklistCardHolder: LinearLayout? = null
+    private var manualResultHolder: LinearLayout? = null
+
+    private lateinit var contentContainer: FrameLayout
+    private lateinit var tabBar: LinearLayout
+
+    private val io = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val projectionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != Activity.RESULT_OK || result.data == null) {
+            toast("화면 캡처를 허용하지 않아 오버레이를 시작하지 않았어.")
+            refresh()
+            return@registerForActivityResult
+        }
+        val intent = Intent(this, OverlayService::class.java)
+            .setAction(OverlayService.ACTION_START)
+            .putExtra(OverlayService.EXTRA_RESULT_CODE, result.resultCode)
+            .putExtra(OverlayService.EXTRA_RESULT_DATA, result.data)
+        try {
+            startForegroundService(intent)
+            mainHandler.postDelayed({ refresh() }, 700)
+        } catch (e: Exception) {
+            toast("오버레이를 시작하지 못했어 (${e.javaClass.simpleName}).")
+        }
+    }
+
+    private val screenshotLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) analyzeScreenshot(uri)
+    }
+
+    private val notifPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (pendingStartAfterNotif) {
+            pendingStartAfterNotif = false
+            requestProjection()
+        }
+        if (!granted) toast("알림 권한이 없어도 오버레이는 동작해. 다만 유지 알림은 보이지 않아.")
+        refresh()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        repository = DataRepository(this)
+        checklistStore = ChecklistStore(this)
+
+        try {
+            val loaded = repository.load()
+            data = loaded.data
+            dataFromCache = loaded.fromCache
+        } catch (e: Exception) {
+            data = null
+        }
+        data?.let { d ->
+            checklist = checklistStore.load(d.allCombatants.toSet(), d.cardInfo.keys.toSet())
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Palette.BG)
+        }
+        root.addView(buildHeader())
+        contentContainer = FrameLayout(this)
+        root.addView(contentContainer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(divider())
+        tabBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Palette.SURFACE)
+            setPadding(dp(4), dp(4), dp(4), dp(6))
+        }
+        root.addView(tabBar)
+        setContentView(root)
+
+        refresh()
+        autoSyncIfNeeded()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refresh()
+    }
+
+    override fun onDestroy() {
+        io.shutdownNow()
+        mainHandler.removeCallbacksAndMessages(null)
+        super.onDestroy()
+    }
+
+    // ---------------------------------------------------------------- 기본 UI
+
+    private fun buildHeader(): View {
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(8))
+        }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(textView("카제나 헬퍼 모바일", 19f, Palette.TEXT, true))
+        col.addView(textView("화면을 읽고 판정만 해 · 조작 없음 · 읽기 전용", 11f, Palette.MUTED).apply { layoutParams = marginParams(top = 3) })
+        header.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(badgeView("v1.0.0", Palette.TEXT, Palette.SURFACE2))
+        return header
+    }
+
+    private fun tabTitles() = listOf("홈 · 오버레이", "캐릭 · 카드", "체크", "일정 · 쿠폰")
+
+    private fun rebuildTabBar() {
+        tabBar.removeAllViews()
+        for ((i, title) in tabTitles().withIndex()) {
+            val selected = i == currentTab
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(0, dp(6), 0, dp(4))
+                isClickable = true
+                tag = "tab_$i"
+                setOnClickListener {
+                    if (currentTab != i) {
+                        currentTab = i
+                        refresh()
+                    }
+                }
+            }
+            val dot = View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(18), dp(3))
+                background = roundedBg(if (selected) Palette.TEAL else Palette.SURFACE, 2f)
+            }
+            item.addView(dot)
+            item.addView(textView(title, 11.5f, if (selected) Palette.TEXT else Palette.MUTED, selected).apply {
+                layoutParams = marginParams(top = 6)
+            })
+            tabBar.addView(item, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+    }
+
+    private fun refresh() {
+        if (!::tabBar.isInitialized) return
+        rebuildTabBar()
+        combatListHolder = null
+        checklistCardHolder = null
+        manualResultHolder = null
+        contentContainer.removeAllViews()
+        val view: View = when (currentTab) {
+            0 -> buildHomeTab()
+            1 -> buildCharacterTab()
+            2 -> buildCheckTab()
+            else -> buildScheduleTab()
+        }
+        contentContainer.addView(view)
+    }
+
+    private fun errorView(): View {
+        val tv = textView("번들 데이터를 읽지 못했어. 앱을 다시 설치해줘.", 14f, Palette.WARN)
+        tv.setPadding(dp(16), dp(24), dp(16), dp(24))
+        return tv
+    }
+
+    // ---------------------------------------------------------------- 탭 0: 홈 · 오버레이
+
+    private fun buildHomeTab(): View {
+        val d = data ?: return errorView()
+        val scroll = ScrollView(this)
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(4), dp(14), dp(24))
+        }
+        scroll.addView(col)
+
+        val running = OverlayService.isRunning
+        val overlay = sectionCard(
+            "플로팅 버블",
+            "게임 화면 위에 떠 있는 버블을 한 번 누르면 지금 화면을 읽어 1순위를 보여줘."
+        )
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = marginParams(top = 10)
+        }
+        statusRow.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(9), dp(9))
+            background = ovalBg(if (running) Palette.TEAL else Palette.MUTED)
+        })
+        statusRow.addView(hspace(8))
+        statusRow.addView(textView(if (running) "실행 중 — 버블을 눌러 인식" else "중지됨", 14f, if (running) Palette.TEAL else Palette.MUTED, true))
+        statusRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+        statusRow.addView(badgeView("읽기 전용", Palette.TEXT, Palette.SURFACE2))
+        overlay.addView(statusRow)
+
+        val toggle = pillButton(
+            if (running) "오버레이 끄기" else "오버레이 시작",
+            if (running) Palette.WARN_DIM else Palette.ACCENT,
+            Palette.TEXT,
+            if (running) Palette.WARN else null
+        ) { onOverlayToggle() }
+        toggle.tag = "btn_overlay_toggle"
+        toggle.layoutParams = marginParams(top = 12)
+        overlay.addView(toggle)
+
+        overlay.addView(space(14))
+        overlay.addView(textView("권한 상태", 12f, Palette.MUTED, true))
+
+        val overlayOk = Settings.canDrawOverlays(this)
+        overlay.addView(
+            permissionRow(
+                "다른 앱 위에 표시",
+                if (overlayOk) "허용됨" else "필요 — 설정에서 허용해줘",
+                overlayOk,
+                if (overlayOk) null else "설정"
+            ) { openOverlaySettings() }
+        )
+        overlay.addView(
+            permissionRow(
+                "화면 캡처",
+                if (running) "허용됨" else "시작할 때 한 번 묻기",
+                running,
+                null
+            ) { }
+        )
+        val notifOk = Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        overlay.addView(
+            permissionRow(
+                "알림",
+                if (notifOk) "허용됨" else "필요 — 오버레이 유지 알림용",
+                notifOk,
+                if (!notifOk && Build.VERSION.SDK_INT >= 33) "허용" else null
+            ) { requestNotifPermission() }
+        )
+        overlay.addView(space(10))
+        overlay.addView(
+            textView(
+                "버블을 누를 때만 화면을 캡처해 온디바이스 OCR(ML Kit 한국어)로 읽고 1순위 추천·이유·주의를 띄워. 게임을 조작하거나 버튼을 누르는 기능은 없어. 오프라인에서도 동작해.",
+                11f, Palette.MUTED
+            )
+        )
+        col.addView(overlay)
+
+        // 수동 판정
+        val manual = sectionCard(
+            "스크린샷 · 직접 입력으로 확인",
+            "오버레이를 켜지 않아도 선택지 이름을 적거나 스크린샷을 골라 바로 판정할 수 있어."
+        )
+        manual.layoutParams = marginParams(top = 12)
+        val edit = EditText(this).apply {
+            hint = "예: 베로니카 휴고 메이린"
+            setTextColor(Palette.TEXT)
+            setHintTextColor(Palette.MUTED)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setBackground(roundedBg(Palette.SURFACE2, 12f, 1f, Palette.BORDER))
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            isSingleLine = true
+            tag = "edit_manual"
+        }
+        edit.layoutParams = marginParams(top = 10)
+        manual.addView(edit)
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = marginParams(top = 10)
+        }
+        val rankBtn = pillButton("판정", Palette.ACCENT) { manualJudge(edit.text.toString()) }
+        rankBtn.tag = "btn_manual_judge"
+        btnRow.addView(rankBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        btnRow.addView(hspace(8))
+        val shotBtn = pillButton("스크린샷 선택", Palette.SURFACE2, Palette.TEXT, Palette.BORDER) {
+            try {
+                screenshotLauncher.launch("image/*")
+            } catch (e: Exception) {
+                toast("스크린샷 선택 창을 열지 못했어.")
+            }
+        }
+        shotBtn.tag = "btn_screenshot"
+        btnRow.addView(shotBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        manual.addView(btnRow)
+
+        val holder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        manualResultHolder = holder
+        manual.addView(holder)
+        renderManualResult()
+        col.addView(manual)
+
+        col.addView(textView("데이터 기준일 ${d.dataDate} · 카드 ${d.cardDataDate}", 11f, Palette.MUTED).apply {
+            layoutParams = marginParams(top = 14)
+        })
+        return scroll
+    }
+
+    private fun onOverlayToggle() {
+        if (OverlayService.isRunning) {
+            stopService(Intent(this, OverlayService::class.java))
+            toast("오버레이를 껐어.")
+            mainHandler.postDelayed({ refresh() }, 250)
+            return
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            toast("'다른 앱 위에 표시' 권한이 필요해. 설정에서 허용해줘.")
+            openOverlaySettings()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingStartAfterNotif = true
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+        requestProjection()
+    }
+
+    private fun requestNotifPermission() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    private fun requestProjection() {
+        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+        try {
+            projectionLauncher.launch(mpm.createScreenCaptureIntent())
+        } catch (e: Exception) {
+            toast("화면 캡처 창을 열지 못했어 (${e.javaClass.simpleName}).")
+        }
+    }
+
+    private fun openOverlaySettings() {
+        val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+        try {
+            startActivity(intent)
+        } catch (e: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
+            } catch (e2: Exception) {
+                toast("설정 화면을 열지 못했어.")
+            }
+        }
+    }
+
+    private fun permissionRow(
+        label: String,
+        status: String,
+        ok: Boolean,
+        actionLabel: String?,
+        onAction: () -> Unit
+    ): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = marginParams(top = 8)
+        }
+        row.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(7), dp(7))
+            background = ovalBg(if (ok) Palette.TEAL else Palette.GOLD)
+        })
+        row.addView(hspace(8))
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(textView(label, 13f, Palette.TEXT))
+        col.addView(textView(status, 11f, if (ok) Palette.TEAL else Palette.GOLD).apply { layoutParams = marginParams(top = 2) })
+        row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        if (actionLabel != null) {
+            row.addView(pillButton(actionLabel, Palette.SURFACE2, Palette.TEXT, Palette.BORDER, 12f) { onAction() })
+        }
+        return row
+    }
+
+    private fun manualJudge(text: String) {
+        val d = data ?: return
+        if (text.isBlank()) {
+            manualError = "선택지 이름을 먼저 적어줘."
+            manualLoading = false
+            renderManualResult()
+            return
+        }
+        manualResult = Matching.rankChoices(text, d, owned = emptySet(), targets = checklistTargets())
+        manualOcrText = null
+        manualError = null
+        manualLoading = false
+        renderManualResult()
+    }
+
+    private fun checklistTargets(): Set<String> = (checklist.favorites + checklist.targets).toSet()
+
+    private fun analyzeScreenshot(uri: Uri) {
+        manualLoading = true
+        manualError = null
+        manualResult = null
+        manualOcrText = null
+        renderManualResult()
+        io.execute {
+            var bitmap: android.graphics.Bitmap? = null
+            try {
+                val d = repository.load().data
+                val store = ChecklistStore(applicationContext)
+                val cl = store.load(d.allCombatants.toSet(), d.cardInfo.keys.toSet())
+                val raw = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                    ?: throw IllegalStateException("이미지를 열지 못했어")
+                bitmap = raw
+                val scaled = MlKitOcr.downscaleForOcr(raw)
+                val outcome = Analyzer.analyze(
+                    scaled.width, scaled.height,
+                    { region -> MlKitOcr.cropAndRecognize(scaled, region) },
+                    data = d,
+                    owned = emptySet(),
+                    targets = (cl.favorites + cl.targets).toSet()
+                )
+                if (scaled !== raw) scaled.recycle()
+                mainHandler.post {
+                    manualLoading = false
+                    manualResult = outcome.result
+                    manualOcrText = outcome.text
+                    manualError = null
+                    renderManualResult()
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    manualLoading = false
+                    manualError = "스크린샷 인식 실패: ${e.message ?: e.javaClass.simpleName}"
+                    renderManualResult()
+                }
+            } finally {
+                try {
+                    bitmap?.recycle()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    private fun renderManualResult() {
+        val holder = manualResultHolder ?: return
+        holder.removeAllViews()
+        if (manualLoading) {
+            holder.addView(textView("스크린샷 인식 중…", 13f, Palette.MUTED).apply { layoutParams = marginParams(top = 12) })
+            return
+        }
+        manualError?.let {
+            holder.addView(textView(it, 13f, Palette.WARN).apply { layoutParams = marginParams(top = 12) })
+            return
+        }
+        val result = manualResult ?: return
+        holder.addView(space(12))
+        val pick = result.pick
+        holder.addView(
+            textView(
+                if (pick != null) "1순위: ${pick.name} (${pick.kind})" else "1순위 판정 불가 (미확인)",
+                if (pick != null) 18f else 16f,
+                if (pick != null) Palette.TEAL else Palette.GOLD,
+                true
+            )
+        )
+        if (pick != null) {
+            holder.addView(textView(Matching.oneLineReason(pick), 13f, Palette.TEXT).apply { layoutParams = marginParams(top = 4) })
+        }
+        holder.addView(textView(result.note, 12f, Palette.MUTED).apply { layoutParams = marginParams(top = 6) })
+        if (result.choices.isNotEmpty()) {
+            holder.addView(space(8))
+            holder.addView(textView("선택지 순위", 12f, Palette.MUTED, true))
+            for ((i, c) in result.choices.withIndex()) {
+                val isPick = pick != null && c === pick
+                val mark = if (isPick) "1순위" else "${i + 1}."
+                holder.addView(
+                    textView(
+                        "$mark ${c.name} (${c.kind} · 점수 ${c.score})",
+                        13f,
+                        if (isPick) Palette.TEAL else Palette.TEXT,
+                        isPick
+                    ).apply { layoutParams = marginParams(top = 6) }
+                )
+                for (reason in c.reasons) {
+                    holder.addView(textView("   · $reason", 12f, Palette.MUTED).apply { layoutParams = marginParams(top = 2) })
+                }
+            }
+        }
+        val ocr = manualOcrText
+        if (ocr != null) {
+            holder.addView(space(8))
+            holder.addView(textView("인식 원문", 12f, Palette.MUTED, true))
+            holder.addView(textView(ocr.ifEmpty { "(아무 글자도 못 읽었어)" }, 12f, Palette.MUTED).apply { layoutParams = marginParams(top = 4) })
+        }
+    }
+
+    // ---------------------------------------------------------------- 탭 1: 캐릭 · 카드
+
+    private fun buildCharacterTab(): View {
+        val d = data ?: return errorView()
+        val scroll = ScrollView(this)
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(4), dp(14), dp(24))
+        }
+        scroll.addView(col)
+
+        val edit = EditText(this).apply {
+            hint = "전투원·카드 이름 검색"
+            setText(combatSearch)
+            setSelection(text.length)
+            setTextColor(Palette.TEXT)
+            setHintTextColor(Palette.MUTED)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setBackground(roundedBg(Palette.SURFACE2, 12f, 1f, Palette.BORDER))
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            isSingleLine = true
+            tag = "edit_combat_search"
+            addTextChangedListener(afterTextChanged { s ->
+                combatSearch = s.toString()
+                renderCombatList()
+            })
+        }
+        col.addView(edit)
+
+        col.addView(chipRow(listOf("전체") + d.combatantsByJob.keys.toList(), jobFilter) { jobFilter = it; refresh() })
+        col.addView(chipRow(listOf("전체", "티어", "5★", "4★"), rankFilter) { rankFilter = it; refresh() })
+        val elemLabels = listOf("전체") + d.elements.map { "원소 $it" }
+        val currentElemLabel = if (elementFilter == "전체") "전체" else "원소 $elementFilter"
+        col.addView(chipRow(elemLabels, currentElemLabel) { label ->
+            elementFilter = if (label == "전체") "전체" else label.removePrefix("원소 ")
+            refresh()
+        })
+
+        val holder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        combatListHolder = holder
+        col.addView(holder)
+        renderCombatList()
+
+        col.addView(buildSpecialPoolCard(d))
+
+        if (d.unreleased.isNotEmpty()) {
+            col.addView(textView("미출시(보유 목록 제외): " + d.unreleased.joinToString(", "), 11f, Palette.MUTED).apply {
+                layoutParams = marginParams(top = 14)
+            })
+        }
+        col.addView(textView("카드 데이터 기준일 ${d.cardDataDate} · ${d.cardSource}", 11f, Palette.MUTED).apply {
+            layoutParams = marginParams(top = 6)
+        })
+        return scroll
+    }
+
+    private fun filterCombatants(d: GameData): List<String> {
+        val q = Matching.normalize(combatSearch)
+        val qRaw = combatSearch.trim()
+        return d.allCombatants.filter { name ->
+            val job = d.jobOf[name]
+            val info = d.combatantCards[name]
+            val matchSearch = q.isEmpty() || Matching.normalize(name).contains(q) ||
+                (info?.cards?.any { Matching.normalize(it).contains(q) } == true) ||
+                (qRaw.isNotEmpty() && info?.cards?.any { it.contains(qRaw) } == true)
+            val matchJob = jobFilter == "전체" || job == jobFilter
+            val matchRank = when (rankFilter) {
+                "전체" -> true
+                "티어" -> d.tier.containsKey(name)
+                "5★" -> info?.rarity == "5★"
+                "4★" -> info?.rarity == "4★"
+                else -> true
+            }
+            val matchElem = elementFilter == "전체" || info?.element == elementFilter
+            matchSearch && matchJob && matchRank && matchElem
+        }
+    }
+
+    private fun renderCombatList() {
+        val holder = combatListHolder ?: return
+        val d = data ?: return
+        holder.removeAllViews()
+        val filtered = filterCombatants(d)
+        if (filtered.isEmpty()) {
+            holder.addView(textView("조건에 맞는 전투원이 없어.", 13f, Palette.MUTED).apply { layoutParams = marginParams(top = 14) })
+            return
+        }
+        holder.addView(textView("전투원 ${filtered.size}명 · 이름을 누르면 카드·운영 메모가 펼쳐져", 11f, Palette.MUTED).apply {
+            layoutParams = marginParams(top = 12)
+        })
+        val card = cardView()
+        card.layoutParams = marginParams(top = 8)
+        for ((idx, name) in filtered.withIndex()) {
+            if (idx > 0) card.addView(divider())
+            card.addView(combatRow(d, name))
+        }
+        holder.addView(card)
+    }
+
+    private fun tierColors(tier: String): Pair<Int, Int> = when (tier) {
+        "S+" -> Pair(Palette.GOLD, Palette.GOLD_DIM)
+        "S" -> Pair(Palette.TEAL, Palette.TEAL_DIM)
+        "A+" -> Pair(Palette.TEXT, Palette.ACCENT_DIM)
+        else -> Pair(Palette.TEXT, Palette.SURFACE2)
+    }
+
+    private fun verdictColors(verdict: String): Pair<Int, Int> = when (verdict) {
+        "정착" -> Pair(Palette.TEAL, Palette.TEAL_DIM)
+        "정착 가능" -> Pair(Palette.GOLD, Palette.GOLD_DIM)
+        "리세 고민" -> Pair(Palette.WARN, Palette.WARN_DIM)
+        else -> Pair(Palette.MUTED, Palette.SURFACE2)
+    }
+
+    private fun combatRow(d: GameData, name: String): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(11), 0, dp(11))
+            isClickable = true
+            tag = "combat_row_$name"
+            setOnClickListener {
+                expandedCombatant = if (expandedCombatant == name) null else name
+                renderCombatList()
+            }
+        }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        head.addView(textView(name, 15f, Palette.TEXT, true))
+        d.tier[name]?.let { t ->
+            head.addView(hspace(8))
+            val (fg, bg) = tierColors(t)
+            head.addView(badgeView("티어 $t", fg, bg))
+        }
+        d.rerollVerdict[name]?.let { v ->
+            head.addView(hspace(6))
+            val (fg, bg) = verdictColors(v.first)
+            head.addView(badgeView(v.first, fg, bg))
+        }
+        if (!d.combatantCards.containsKey(name)) {
+            head.addView(hspace(6))
+            head.addView(badgeView("카드 미확인", Palette.MUTED, Palette.SURFACE2, 10f))
+        }
+        row.addView(head)
+
+        val sub = ArrayList<String>()
+        d.jobOf[name]?.let { job -> sub.add("$job · ${d.jobRole[job] ?: ""}") }
+        d.combatantCards[name]?.let { info ->
+            info.element?.let { sub.add("원소 $it") }
+            info.rarity?.let { sub.add(it) }
+        }
+        row.addView(textView(sub.joinToString(" · "), 12f, Palette.MUTED).apply { layoutParams = marginParams(top = 4) })
+
+        if (expandedCombatant == name) row.addView(combatDetail(d, name))
+        return row
+    }
+
+    private fun combatDetail(d: GameData, name: String): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackground(roundedBg(Palette.SURFACE2, 12f, 1f, Palette.BORDER))
+            setPadding(dp(12), dp(10), dp(12), dp(12))
+            layoutParams = marginParams(top = 10)
+        }
+        d.notes[name]?.let { note ->
+            box.addView(textView("메모  $note", 12f, Palette.GOLD))
+            box.addView(space(8))
+        }
+        d.rerollVerdict[name]?.let { v ->
+            box.addView(textView("리세 판정  ${v.first} — ${v.second}", 12f, Palette.TEXT))
+            box.addView(space(8))
+        }
+        val info = d.combatantCards[name]
+        if (info == null) {
+            box.addView(textView("카드 데이터 미확인", 13f, Palette.MUTED, true))
+            box.addView(textView("이 전투원은 확인된 카드 데이터가 없어. 추측으로 채우지 않아.", 12f, Palette.MUTED).apply {
+                layoutParams = marginParams(top = 4)
+            })
+            return box
+        }
+        box.addView(textView("확인된 카드 ${info.cards.size}장", 12f, Palette.MUTED, true))
+        for (cardName in info.cards) {
+            val cardRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = marginParams(top = 6)
+            }
+            cardRow.addView(View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(4), dp(4))
+                background = ovalBg(Palette.ACCENT)
+            })
+            cardRow.addView(hspace(8))
+            cardRow.addView(textView(cardName, 13f, Palette.TEXT))
+            val tag = d.cardInfo[cardName]?.tag
+            if (tag == "복제 추천") {
+                cardRow.addView(hspace(6))
+                cardRow.addView(badgeView("복제 추천", Palette.TEAL, Palette.TEAL_DIM, 10f))
+            } else if (tag == "제거 추천") {
+                cardRow.addView(hspace(6))
+                cardRow.addView(badgeView("제거 추천", Palette.WARN, Palette.WARN_DIM, 10f))
+            } else if (tag != null) {
+                cardRow.addView(hspace(6))
+                cardRow.addView(badgeView(tag, Palette.GOLD, Palette.GOLD_DIM, 10f))
+            }
+            if (cardName in checklist.targets) {
+                cardRow.addView(hspace(6))
+                cardRow.addView(badgeView("목표", Palette.TEXT, Palette.ACCENT_DIM, 10f))
+            }
+            box.addView(cardRow)
+        }
+        info.element?.let { el ->
+            box.addView(space(8))
+            box.addView(textView("원소  $el${if (info.rarity != null) " · ${info.rarity}" else ""}", 12f, Palette.TEXT))
+        }
+        info.play?.let { play ->
+            box.addView(space(8))
+            box.addView(textView("운영", 12f, Palette.MUTED, true))
+            box.addView(textView(play, 12f, Palette.TEXT).apply { layoutParams = marginParams(top = 3) })
+        }
+        info.saveData?.let { sd ->
+            box.addView(space(8))
+            box.addView(textView("세이브 데이터 추천", 12f, Palette.MUTED, true))
+            box.addView(textView(sd, 12f, Palette.TEXT).apply { layoutParams = marginParams(top = 3) })
+        }
+        info.best?.let { best ->
+            box.addView(space(8))
+            box.addView(textView("번뜩임 가이드", 12f, Palette.MUTED, true))
+            box.addView(textView(best, 12f, Palette.TEXT).apply { layoutParams = marginParams(top = 3) })
+        }
+        box.addView(space(8))
+        box.addView(textView("출처 ${info.source} · ${info.updated}", 10.5f, Palette.MUTED))
+        return box
+    }
+
+    private fun buildSpecialPoolCard(d: GameData): View {
+        val card = sectionCard("특별 구조 요청 풀 (초보자 5성 10명)", "리세 판정은 사용자 평가 종합이야. 공식이 아니야.")
+        card.layoutParams = marginParams(top = 14)
+        for (name in d.specialPool) {
+            val v = d.rerollVerdict[name]
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = marginParams(top = 8)
+            }
+            row.addView(textView(name, 14f, Palette.TEXT, true))
+            if (v != null) {
+                row.addView(hspace(8))
+                val (fg, bg) = verdictColors(v.first)
+                row.addView(badgeView(v.first, fg, bg))
+            }
+            card.addView(row)
+            if (v != null) {
+                card.addView(textView(v.second, 12f, Palette.MUTED).apply { layoutParams = marginParams(top = 2) })
+            }
+        }
+        card.addView(divider(topMargin = 12))
+        card.addView(textView("진행 규칙", 12f, Palette.MUTED, true).apply { layoutParams = marginParams(top = 10) })
+        for (rule in d.specialRules) {
+            card.addView(textView("· $rule", 12f, Palette.MUTED).apply { layoutParams = marginParams(top = 6) })
+        }
+        return card
+    }
+
+    // ---------------------------------------------------------------- 탭 2: 체크
+
+    private fun buildCheckTab(): View {
+        val d = data ?: return errorView()
+        val scroll = ScrollView(this)
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(4), dp(14), dp(24))
+        }
+        scroll.addView(col)
+
+        val presetCard = sectionCard("파티 프리셋", "누르면 즐겨찾기 전투원이 그 파티로 바뀌어. (목표 카드는 그대로)")
+        for (p in d.partyPresets) {
+            val btn = pillButton(p.name, Palette.SURFACE2, Palette.TEXT, Palette.BORDER) {
+                checklist = checklist.copy(favorites = ChecklistRules.normalize(p.members, emptyList(), d.allCombatants.toSet(), null).favorites)
+                checklistStore.save(checklist)
+                refresh()
+            }
+            btn.layoutParams = marginParams(top = 8)
+            presetCard.addView(btn)
+        }
+        val clearBtn = pillButton("전체 해제", Palette.WARN_DIM, Palette.TEXT, Palette.WARN) {
+            checklist = checklistStore.clear()
+            refresh()
+        }
+        clearBtn.layoutParams = marginParams(top = 8)
+        presetCard.addView(clearBtn)
+        col.addView(presetCard)
+
+        // 즐겨찾기 전투원
+        val favCard = sectionCard(
+            "즐겨찾기 전투원",
+            "즐겨찾기 ${checklist.favorites.size}명 · 인식 결과에 '체크리스트 즐겨찾기 전투원' 표시가 붙어. 점수는 바뀌지 않아."
+        )
+        favCard.layoutParams = marginParams(top = 12)
+        val favFlow = ChipFlow(this)
+        for (name in d.allCombatants) {
+            val selected = name in checklist.favorites
+            favFlow.addView(
+                toggleChip(name, selected, "fav_chip_$name") {
+                    checklist = checklistStore.toggleFavorite(checklist, name)
+                    refresh()
+                }
+            )
+        }
+        favCard.addView(favFlow)
+        col.addView(favCard)
+
+        // 목표 카드
+        val cardCard = sectionCard(
+            "목표 카드",
+            "목표 ${checklist.targets.size}장 · 인식 결과에 '체크리스트 목표 카드' 표시가 붙어."
+        )
+        cardCard.layoutParams = marginParams(top = 12)
+        val edit = EditText(this).apply {
+            hint = "카드 이름 · 전투원 검색"
+            setText(cardSearch)
+            setSelection(text.length)
+            setTextColor(Palette.TEXT)
+            setHintTextColor(Palette.MUTED)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setBackground(roundedBg(Palette.SURFACE2, 12f, 1f, Palette.BORDER))
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            isSingleLine = true
+            tag = "edit_card_search"
+            addTextChangedListener(afterTextChanged { s ->
+                cardSearch = s.toString()
+                renderChecklistCards()
+            })
+        }
+        edit.layoutParams = marginParams(top = 10)
+        cardCard.addView(edit)
+        val holder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        checklistCardHolder = holder
+        cardCard.addView(holder)
+        renderChecklistCards()
+        col.addView(cardCard)
+
+        col.addView(buildComboCard(d))
+        return scroll
+    }
+
+    private fun toggleChip(text: String, selected: Boolean, tagValue: String? = null, onClick: () -> Unit): TextView {
+        val tv = textView(text, 13f, if (selected) Palette.TEXT else Palette.MUTED, selected)
+        tv.setBackground(
+            roundedBg(
+                if (selected) Palette.ACCENT_DIM else Palette.SURFACE2, 15f, 1f,
+                if (selected) Palette.ACCENT else Palette.BORDER
+            )
+        )
+        tv.setPadding(dp(11), dp(7), dp(11), dp(7))
+        tv.isClickable = true
+        if (tagValue != null) tv.tag = tagValue
+        tv.setOnClickListener { onClick() }
+        return tv
+    }
+
+    private fun renderChecklistCards() {
+        val holder = checklistCardHolder ?: return
+        val d = data ?: return
+        holder.removeAllViews()
+        val q = Matching.normalize(cardSearch)
+        val qRaw = cardSearch.trim()
+        val cards = d.cardInfo.keys.filter { cardName ->
+            val owner = d.cardInfo[cardName]?.owner ?: ""
+            q.isEmpty() || Matching.normalize(cardName).contains(q) ||
+                Matching.normalize(owner).contains(q) ||
+                (qRaw.isNotEmpty() && (cardName.contains(qRaw) || owner.contains(qRaw)))
+        }
+        if (cards.isEmpty()) {
+            holder.addView(textView("검색 결과가 없는 카드야.", 13f, Palette.MUTED).apply { layoutParams = marginParams(top = 12) })
+            return
+        }
+        val flow = ChipFlow(this)
+        flow.layoutParams = marginParams(top = 10)
+        for (cardName in cards) {
+            val selected = cardName in checklist.targets
+            val info = d.cardInfo[cardName]
+            val tagBadge = when (info?.tag) {
+                "복제 추천" -> " (복제)"
+                "제거 추천" -> " (제거)"
+                else -> ""
+            }
+            flow.addView(
+                toggleChip("$cardName$tagBadge", selected, "card_chip_$cardName") {
+                    checklist = checklistStore.toggleTarget(checklist, cardName)
+                    refresh()
+                }
+            )
+        }
+        holder.addView(flow)
+    }
+
+    private fun buildComboCard(d: GameData): View {
+        val favSet = checklist.favorites.toSet()
+        val rec = Logic.recommend(checklist.favorites, d)
+        val card = sectionCard("조합 현황 (즐겨찾기 기준)", "즐겨찾기 전투원을 보유로 보고 완성·부족을 계산했어.")
+        card.layoutParams = marginParams(top = 12)
+        val rolesText = if (rec.missingRoles.isEmpty()) "딜러·탱커·서포터 모두 있어"
+        else "부족한 역할: " + rec.missingRoles.joinToString(", ")
+        card.addView(
+            textView(rolesText, 13f, if (rec.missingRoles.isEmpty()) Palette.TEAL else Palette.GOLD).apply {
+                layoutParams = marginParams(top = 10)
+            }
+        )
+        if (rec.trainFirst.isNotEmpty()) {
+            card.addView(textView("육성 우선순위: " + rec.trainFirst.joinToString(" > "), 12f, Palette.MUTED).apply {
+                layoutParams = marginParams(top = 4)
+            })
+        }
+        for (combo in d.combos) {
+            val st = Logic.comboStatus(combo, favSet)
+            card.addView(divider(topMargin = 12))
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = marginParams(top = 10)
+            }
+            row.addView(textView(combo.name, 14f, Palette.TEXT, true))
+            row.addView(hspace(8))
+            when (st.status) {
+                "완성" -> row.addView(badgeView(st.status, Palette.TEAL, Palette.TEAL_DIM))
+                "한 명 부족" -> row.addView(badgeView(st.status, Palette.GOLD, Palette.GOLD_DIM))
+                else -> row.addView(badgeView(st.status, Palette.MUTED, Palette.SURFACE2))
+            }
+            card.addView(row)
+            val members = "고정: " + combo.members.joinToString(", ") +
+                (if (combo.alternatives.isNotEmpty()) " / 마지막 자리: " + combo.alternatives.joinToString(", ") else "")
+            card.addView(textView(members, 12f, Palette.MUTED).apply { layoutParams = marginParams(top = 3) })
+            val detail = when (st.status) {
+                "완성" -> "완성" + (st.filledAlt?.let { " (대안 $it)" } ?: "")
+                else -> "부족: " + st.missing.joinToString(", ")
+            }
+            card.addView(
+                textView(detail, 12f, if (st.status == "완성") Palette.TEAL else Palette.MUTED).apply {
+                    layoutParams = marginParams(top = 2)
+                }
+            )
+            if (combo.note.isNotEmpty()) {
+                card.addView(textView(combo.note, 11f, Palette.MUTED).apply { layoutParams = marginParams(top = 2) })
+            }
+        }
+        return card
+    }
+
+    // ---------------------------------------------------------------- 탭 3: 일정 · 쿠폰
+
+    private fun buildScheduleTab(): View {
+        val d = data ?: return errorView()
+        val now = Schedule.nowKst()
+        val scroll = ScrollView(this)
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(4), dp(14), dp(24))
+        }
+        scroll.addView(col)
+
+        // 데이터 동기화 카드
+        val dataCard = sectionCard("데이터", null)
+        dataCard.addView(
+            textView(
+                "기준일 ${d.dataDate} · 카드 ${d.cardDataDate} · " + (if (dataFromCache) "원격 캐시" else "앱 내장(번들)"),
+                13f, Palette.TEXT
+            ).apply { layoutParams = marginParams(top = 8) }
+        )
+        dataCard.addView(
+            textView(
+                "PC(카제나 헬퍼)와 같은 game_data.json 한 파일을 써. 원격 데이터는 sync_manifest.json 의 크기·SHA-256과 스키마 검사를 통과해야 반영돼. 실패하면 번들 데이터를 그대로 써.",
+                11f, Palette.MUTED
+            ).apply { layoutParams = marginParams(top = 4) }
+        )
+        val syncBtn = pillButton(
+            if (syncRunning) "동기화 중…" else "데이터 동기화",
+            if (syncRunning) Palette.SURFACE2 else Palette.ACCENT
+        ) { syncNow() }
+        syncBtn.tag = "btn_sync"
+        syncBtn.layoutParams = marginParams(top = 10)
+        dataCard.addView(syncBtn)
+        syncMessage?.let { msg ->
+            dataCard.addView(textView(msg, 12f, if (syncOk) Palette.TEAL else Palette.GOLD).apply {
+                layoutParams = marginParams(top = 8)
+            })
+        }
+        col.addView(dataCard)
+
+        // 쿠폰
+        val couponCard = sectionCard("쿠폰", "코드나 버튼을 누르면 복사돼.")
+        couponCard.layoutParams = marginParams(top = 12)
+        for ((idx, c) in d.coupons.withIndex()) {
+            val st = Schedule.dDay(c.until, now)
+            if (idx > 0) couponCard.addView(divider(topMargin = 12))
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = marginParams(top = 12)
+                isClickable = true
+                setOnClickListener { copyText(c.code) }
+            }
+            row.addView(textView(c.code, 20f, if (st.closed) Palette.MUTED else Palette.TEAL, true).apply {
+                typeface = Typeface.MONOSPACE
+            })
+            row.addView(hspace(10))
+            row.addView(dayBadge(st))
+            couponCard.addView(row)
+            couponCard.addView(textView("${c.reward} · ${c.untilLabel}", 13f, Palette.TEXT).apply {
+                layoutParams = marginParams(top = 4)
+            })
+            couponCard.addView(textView("등록: ${c.how}", 12f, Palette.MUTED).apply { layoutParams = marginParams(top = 4) })
+            couponCard.addView(textView("주의: ${c.warn}", 12f, Palette.GOLD).apply { layoutParams = marginParams(top = 4) })
+            val copyBtn = pillButton(
+                if (st.closed) "마감됨" else "코드 복사",
+                Palette.SURFACE2, Palette.TEXT, Palette.BORDER, 13f
+            ) { copyText(c.code) }
+            copyBtn.layoutParams = marginParams(top = 8)
+            couponCard.addView(copyBtn)
+        }
+        col.addView(couponCard)
+
+        // 픽업 일정
+        val pickupCard = sectionCard("시즌6 픽업 일정", null)
+        pickupCard.layoutParams = marginParams(top = 12)
+        for ((idx, p) in d.pickups.withIndex()) {
+            val st = Schedule.eventStatus(p.start, p.end, now)
+            if (idx > 0) pickupCard.addView(divider(topMargin = 10))
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = marginParams(top = 12)
+            }
+            row.addView(dayBadge(st))
+            row.addView(hspace(8))
+            row.addView(
+                textView(p.title, 13f, if (st.closed) Palette.MUTED else Palette.TEXT),
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            pickupCard.addView(row)
+            pickupCard.addView(textView("기간 ${p.start} ~ ${p.end ?: "미정"}", 12f, Palette.MUTED).apply {
+                layoutParams = marginParams(top = 4)
+            })
+        }
+        col.addView(pickupCard)
+
+        // 이벤트
+        if (d.events.isNotEmpty()) {
+            val evCard = sectionCard("이벤트", null)
+            evCard.layoutParams = marginParams(top = 12)
+            for ((idx, e) in d.events.withIndex()) {
+                val st = Schedule.eventStatus(e.start, e.end, now)
+                if (idx > 0) evCard.addView(divider(topMargin = 10))
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = marginParams(top = 12)
+                }
+                row.addView(dayBadge(st))
+                if (e.optional) {
+                    row.addView(hspace(6))
+                    row.addView(badgeView("선택", Palette.MUTED, Palette.SURFACE2, 10f))
+                }
+                row.addView(hspace(8))
+                row.addView(
+                    textView(e.title, 13f, if (st.closed) Palette.MUTED else Palette.TEXT),
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                )
+                evCard.addView(row)
+                val meta = ArrayList<String>()
+                if (e.reward.isNotEmpty()) meta.add("보상 ${e.reward}")
+                val period = Schedule.formatPeriod(e.start, e.end)
+                if (period.isNotEmpty()) meta.add(period)
+                if (meta.isNotEmpty()) {
+                    evCard.addView(textView(meta.joinToString(" · "), 12f, Palette.TEXT).apply {
+                        layoutParams = marginParams(top = 4)
+                    })
+                }
+                if (e.how.isNotEmpty()) {
+                    evCard.addView(textView("방법: ${e.how}", 12f, Palette.MUTED).apply { layoutParams = marginParams(top = 4) })
+                }
+                if (e.note.isNotEmpty()) {
+                    evCard.addView(textView("비고: ${e.note}", 12f, Palette.GOLD).apply { layoutParams = marginParams(top = 4) })
+                }
+            }
+            col.addView(evCard)
+        }
+
+        if (d.dataSource.isNotEmpty()) {
+            col.addView(textView(d.dataSource, 11f, Palette.MUTED).apply { layoutParams = marginParams(top = 14) })
+        }
+        if (d.cardSource.isNotEmpty()) {
+            col.addView(textView(d.cardSource, 11f, Palette.MUTED).apply { layoutParams = marginParams(top = 4) })
+        }
+        return scroll
+    }
+
+    private fun dayBadge(st: Schedule.DayStatus): TextView {
+        val text = if (st.phase == "upcoming") "${st.label} 시작" else st.label
+        return when {
+            st.closed -> badgeView(text, Palette.MUTED, Palette.SURFACE2, 12f)
+            st.urgent -> badgeView(text, Palette.TEXT, Palette.WARN, 12f)
+            st.phase == "upcoming" -> badgeView(text, Palette.TEXT, Palette.ACCENT_DIM, 12f)
+            else -> badgeView(text, Palette.TEAL, Palette.TEAL_DIM, 12f)
+        }
+    }
+
+    private fun copyText(text: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("kazena", text))
+        toast("$text 복사됨")
+    }
+
+    private fun syncNow() {
+        if (syncRunning) return
+        syncRunning = true
+        syncMessage = "원격 데이터 확인 중…"
+        syncOk = true
+        refresh()
+        io.execute {
+            val outcome = repository.sync()
+            mainHandler.post {
+                syncRunning = false
+                syncOk = outcome.status == "updated"
+                syncMessage = outcome.message
+                if (outcome.status == "updated" && outcome.data != null) {
+                    data = outcome.data
+                    dataFromCache = true
+                    data?.let { d ->
+                        checklist = checklistStore.load(d.allCombatants.toSet(), d.cardInfo.keys.toSet())
+                    }
+                }
+                refresh()
+            }
+        }
+    }
+
+    private fun autoSyncIfNeeded() {
+        if (!autoSyncEnabled) return
+        val prefs = getSharedPreferences("kazena_auto_sync", MODE_PRIVATE)
+        val today = LocalDate.now(Schedule.KST).toString()
+        if (prefs.getString("last_day", null) == today) return
+        io.execute {
+            val outcome = try {
+                repository.sync()
+            } catch (e: Exception) {
+                null
+            }
+            prefs.edit().putString("last_day", today).apply()
+            if (outcome != null && outcome.status == "updated" && outcome.data != null) {
+                mainHandler.post {
+                    data = outcome.data
+                    dataFromCache = true
+                    syncMessage = outcome.message
+                    syncOk = true
+                    data?.let { d ->
+                        checklist = checklistStore.load(d.allCombatants.toSet(), d.cardInfo.keys.toSet())
+                    }
+                    refresh()
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 공통
+
+    private fun sectionCard(title: String, subtitle: String?): LinearLayout {
+        val card = cardView()
+        card.addView(textView(title, 15f, Palette.TEXT, true))
+        if (!subtitle.isNullOrEmpty()) {
+            card.addView(textView(subtitle, 11.5f, Palette.MUTED).apply { layoutParams = marginParams(top = 4) })
+        }
+        return card
+    }
+
+    private fun chipRow(labels: List<String>, selected: String, onSelect: (String) -> Unit): View {
+        val hsv = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = marginParams(top = 8)
+        }
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (label in labels) {
+            val chip = toggleChip(label, label == selected, "filter_chip_$label") { onSelect(label) }
+            val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            lp.rightMargin = dp(6)
+            row.addView(chip, lp)
+        }
+        hsv.addView(row)
+        return hsv
+    }
+
+    private fun afterTextChanged(onChange: (CharSequence) -> Unit): TextWatcher {
+        return object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                onChange(s ?: "")
+            }
+        }
+    }
+
+    private fun toast(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+}

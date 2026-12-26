@@ -1,0 +1,86 @@
+package com.skimgh.kazenahelper
+
+/**
+ * 3칸 분할 인식 기하 + 전체 화면 자동 폴백.
+ * PC `kazena_helper/ocr.py` 의 `three_slot_regions`·`ocr_with_split` 과 같은 규칙이다.
+ * 화면을 왼쪽/가운데/오른쪽 3칸(세로 조각)으로 나눠 읽고,
+ * 선택지 이름을 하나도 못 찾으면(probe=false) 전체 화면을 다시 읽는다.
+ */
+object SlotOcr {
+
+    data class Region(val x0: Int, val y0: Int, val x1: Int, val y1: Int) {
+        val width: Int get() = x1 - x0
+        val height: Int get() = y1 - y0
+    }
+
+    /** 선택지 화면을 왼쪽/가운데/오른쪽 3칸 영역으로 나눈다(너무 좁으면 이미지 전체 1개). */
+    fun threeSlotRegions(width: Int, height: Int, overlap: Int = 0): List<Region> {
+        if (width < 3 || height < 1) {
+            return listOf(Region(0, 0, maxOf(1, width), maxOf(1, height)))
+        }
+        val third = width / 3
+        val bounds = intArrayOf(0, third, third * 2, width)
+        val ov = maxOf(0, overlap)
+        val out = ArrayList<Region>(3)
+        for (index in 0..2) {
+            val x0 = if (index > 0) maxOf(0, bounds[index] - ov) else 0
+            val x1 = if (index < 2) minOf(width, bounds[index + 1] + ov) else width
+            out.add(Region(x0, 0, x1, height))
+        }
+        return out
+    }
+
+    data class SplitResult(val text: String, val usedSplit: Boolean)
+
+    /**
+     * 3칸 분할 인식 후 필요하면 전체 화면으로 자동 폴백.
+     * 분할 결과를 probe(text) 가 false 로 판단하거나 분할 인식이 실패하면 전체 이미지를 다시 읽는다.
+     */
+    fun ocrWithSplit(
+        width: Int,
+        height: Int,
+        overlap: Int = 0,
+        ocrRegion: (Region) -> String,
+        probe: (String) -> Boolean
+    ): SplitResult {
+        val splitText: String? = try {
+            val texts = ArrayList<String>()
+            for (region in threeSlotRegions(width, height, overlap)) {
+                texts.add(ocrRegion(region))
+            }
+            texts.joinToString("\n")
+        } catch (e: Exception) {
+            null // 분할 인식 실패 → 전체 화면으로 재시도
+        }
+        if (splitText != null && probe(splitText)) {
+            return SplitResult(splitText, true)
+        }
+        val full = Region(0, 0, maxOf(1, width), maxOf(1, height))
+        return SplitResult(ocrRegion(full), false)
+    }
+}
+
+/** 화면(비트맵) → OCR → 순위 판정 오케스트레이션. ML Kit 없이도 테스트할 수 있게 분리. */
+object Analyzer {
+
+    data class Outcome(
+        val text: String,
+        val usedSplit: Boolean,
+        val result: Matching.RankResult
+    )
+
+    fun analyze(
+        width: Int,
+        height: Int,
+        ocrRegion: (SlotOcr.Region) -> String,
+        data: GameData,
+        owned: Set<String> = emptySet(),
+        targets: Set<String> = emptySet()
+    ): Outcome {
+        val split = SlotOcr.ocrWithSplit(width, height, 0, ocrRegion) { text ->
+            Matching.rankChoices(text, data, owned, targets).choices.isNotEmpty()
+        }
+        val result = Matching.rankChoices(split.text, data, owned, targets)
+        return Outcome(split.text, split.usedSplit, result)
+    }
+}

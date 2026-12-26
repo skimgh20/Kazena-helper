@@ -1,0 +1,18 @@
+# Gradle / Android 빌드 산출물
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# 키스토어·서명 파일은 저장소에 넣지 않는다
+*.jks
+*.keystore
+*.p12
+
+# 도구 캐시
+.kotlin/
