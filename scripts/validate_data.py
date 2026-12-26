@@ -12,6 +12,12 @@ import json
 import os
 import sys
 
+for _stream in (sys.stdout, sys.stderr):
+    try:  # 윈도우 cp1252 콘솔에서도 한글 출력이 깨지지 않게
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
@@ -29,7 +35,7 @@ def update_manifest(data_path=DATA_PATH, manifest_path=MANIFEST_PATH):
     manifest = {
         "schema_version": 1,
         "file": os.path.basename(data_path),
-        "size": os.path.getsize(data_path),
+        "size": len(validation.file_bytes_lf(data_path)),
         "sha256": validation.file_sha256(data_path),
         "updated": payload.get("data_date", ""),
     }

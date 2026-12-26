@@ -70,7 +70,8 @@ class DataSeparationTest(unittest.TestCase):
     def test_validate_cli_passes(self):
         proc = subprocess.run(
             [sys.executable, os.path.join(ROOT, "scripts", "validate_data.py")],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=60,
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 

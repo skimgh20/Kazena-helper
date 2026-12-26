@@ -433,12 +433,18 @@ def validate_payload(payload):
     return errors
 
 
-def file_sha256(path):
-    hasher = hashlib.sha256()
+def file_bytes_lf(path):
+    """파일 내용을 LF 줄바꿈으로 맞춘 바이트.
+
+    윈도우 체크아웃(core.autocrlf)에서 CRLF로 바뀌어도 매니페스트 해시·크기가
+    같도록 줄바꿈을 통일해서 읽는다. (.gitattributes로 eol=lf도 지정한다)
+    """
     with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 128), b""):
-            hasher.update(chunk)
-    return hasher.hexdigest()
+        return f.read().replace(b"\r\n", b"\n")
+
+
+def file_sha256(path):
+    return hashlib.sha256(file_bytes_lf(path)).hexdigest()
 
 
 def validate_manifest(data_path, manifest_path):
@@ -456,7 +462,7 @@ def validate_manifest(data_path, manifest_path):
     if manifest.get("file") != os.path.basename(data_path):
         errors.append("sync_manifest.json: file 이 game_data.json 이 아님")
     try:
-        actual_size = os.path.getsize(data_path)
+        actual_size = len(file_bytes_lf(data_path))
         actual_sha = file_sha256(data_path)
     except OSError as exc:
         return [f"game_data.json을 읽지 못함: {exc}"]

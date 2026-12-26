@@ -1,0 +1,4 @@
+# 해시·크기 검증 대상은 체크아웃 시에도 LF 줄바꿈을 유지한다.
+kazena_helper/data/game_data.json text eol=lf
+kazena_helper/data/sync_manifest.json text eol=lf
+kazena_helper/data_bundle.py text eol=lf
