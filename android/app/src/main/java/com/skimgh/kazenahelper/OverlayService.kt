@@ -1,5 +1,6 @@
 package com.skimgh.kazenahelper
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -29,11 +30,13 @@ import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.text.TextUtils
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -76,6 +79,7 @@ class OverlayService : Service() {
     private var windowManager: WindowManager? = null
     private var bubbleView: BubbleView? = null
     private var resultView: View? = null
+    private var guideView: View? = null
     private var mediaProjection: MediaProjection? = null
     private var projectionCallback: MediaProjection.Callback? = null
     private var virtualDisplay: VirtualDisplay? = null
@@ -93,6 +97,9 @@ class OverlayService : Service() {
 
     @Volatile
     private var analyzing = false
+
+    @Volatile
+    private var guideLoading = false
     private var captureTimeout: Runnable? = null
     private var dismissBadge: Runnable? = null
 
@@ -234,13 +241,19 @@ class OverlayService : Service() {
             val reader = ImageReader.newInstance(screenWidth, screenHeight, PixelFormat.RGBA_8888, 2)
             reader.setOnImageAvailableListener({ r -> onImageAvailable(r) }, handler)
             imageReader = reader
-            virtualDisplay = projection.createVirtualDisplay(
+            val display = projection.createVirtualDisplay(
                 "KazenaHelperCapture",
                 screenWidth, screenHeight,
                 resources.displayMetrics.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 reader.surface, null, handler
             )
+            if (display == null) {
+                toastMain("화면 캡처 화면을 만들지 못했어. 오버레이를 다시 시작해줘.")
+                stopSelf()
+                return
+            }
+            virtualDisplay = display
             running = true
             isRunning = true
             showBubble()
@@ -268,7 +281,7 @@ class OverlayService : Service() {
         lp.gravity = Gravity.TOP or Gravity.START
         lp.x = (screenWidth - size - dp(8)).coerceAtLeast(0)
         lp.y = (screenHeight / 3).coerceAtLeast(dp(24))
-        val bubble = BubbleView(this, wm, lp, screenWidth, screenHeight) { requestCapture() }
+        val bubble = BubbleView(this, wm, lp, screenWidth, screenHeight, onTap = { requestCapture() }, onLongPress = { requestGuide() })
         try {
             wm.addView(bubble, lp)
             bubbleView = bubble
@@ -414,6 +427,7 @@ class OverlayService : Service() {
     private fun showResult(outcome: Analyzer.Outcome) {
         val wm = windowManager ?: return
         removeResult()
+        removeGuide()
         val result = outcome.result
         val pick = result.pick
 
@@ -445,6 +459,17 @@ class OverlayService : Service() {
             header.addView(badgeView(pick.kind, Palette.TEXT, Palette.SURFACE2))
         }
         header.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+        val guideBtn = textView("공략", 12f, Palette.TEAL, true).apply {
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setBackground(roundedBg(Palette.TEAL_DIM, 8f, 1f, Palette.TEAL))
+            tag = "overlay_btn_guide"
+            setOnClickListener {
+                removeResult()
+                requestGuide()
+            }
+        }
+        header.addView(guideBtn)
+        header.addView(hspace(6))
         val closeBtn = textView("닫기", 12f, Palette.MUTED, true).apply {
             setPadding(dp(10), dp(5), dp(10), dp(5))
             setBackground(roundedBg(Palette.SURFACE2, 8f))
@@ -476,6 +501,7 @@ class OverlayService : Service() {
                     row.addView(
                         textView(Matching.oneLineReason(c), 11f, Palette.MUTED).apply {
                             maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
                         },
                         LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                     )
@@ -538,8 +564,143 @@ class OverlayService : Service() {
     }
 
     private fun statusBarHeight(): Int {
-        val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
-        return if (resId > 0) resources.getDimensionPixelSize(resId) else dp(24)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val wm = windowManager ?: return dp(24)
+            return wm.currentWindowMetrics.windowInsets
+                .getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top
+        }
+        return dp(24)
+    }
+
+    // ---------------- 내 파티 제거·선택 공략 ----------------
+
+    /** 버블 길게 누르기 또는 결과 배지의 `공략` 버튼: 체크리스트 즐겨찾기 파티 공략을 띄운다. */
+    private fun requestGuide() {
+        if (!running || shuttingDown || guideLoading) return
+        guideLoading = true
+        analyzerExecutor.execute {
+            val guide = try {
+                val d = DataRepository(applicationContext).load().data
+                val cl = ChecklistStore(applicationContext)
+                    .load(d.allCombatants.toSet(), d.cardInfo.keys.toSet())
+                ChaosGuide.forFavorites(cl.favorites, d)
+            } catch (e: Exception) {
+                null
+            }
+            mainHandler.post {
+                guideLoading = false
+                if (!running || shuttingDown) return@post
+                if (guide == null) {
+                    toastMain("내 파티 공략을 불러오지 못했어. 다시 눌러줘.")
+                } else {
+                    removeResult()
+                    showGuide(guide)
+                }
+            }
+        }
+    }
+
+    private fun showGuide(guide: ChaosGuide.Guide) {
+        val wm = windowManager ?: return
+        removeGuide()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackground(roundedBg(0xF510151F.toInt(), 18f, 1.2f, Palette.TEAL))
+            setPadding(dp(16), dp(12), dp(16), dp(14))
+            tag = "overlay_guide_card"
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(badgeView("내 파티 공략", Palette.BG, Palette.TEAL, 11f))
+        header.addView(hspace(6))
+        header.addView(badgeView("제거·선택", Palette.TEXT, Palette.SURFACE2, 10f))
+        header.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+        header.addView(textView("닫기", 12f, Palette.MUTED, true).apply {
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setBackground(roundedBg(Palette.SURFACE2, 8f))
+            setOnClickListener { removeGuide() }
+        })
+        container.addView(header)
+
+        if (!guide.partyBased) {
+            container.addView(textView(ChaosGuide.EMPTY_PARTY_HINT, 11.5f, Palette.GOLD).apply {
+                layoutParams = marginParams(top = 8)
+            })
+        }
+        val shown = if (guide.partyBased) guide.notes.take(ChaosGuide.MAX_OVERLAY_MEMBERS) else guide.notes
+        for (note in shown) {
+            container.addView(divider(topMargin = 8))
+            val head = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = marginParams(top = 8)
+            }
+            head.addView(textView(note.name, 15f, Palette.TEXT, true))
+            if (guide.partyBased) {
+                head.addView(hspace(6))
+                head.addView(badgeView(note.role, Palette.MUTED, Palette.SURFACE2, 10f))
+            }
+            container.addView(head)
+            container.addView(guideRow("제거", note.remove, Palette.GOLD))
+            container.addView(guideRow("선택", note.pick, Palette.TEAL))
+        }
+        if (guide.partyBased && guide.notes.size > shown.size) {
+            container.addView(
+                textView("외 ${guide.notes.size - shown.size}명은 앱 홈 탭에서 확인해.", 11f, Palette.MUTED).apply {
+                    layoutParams = marginParams(top = 6)
+                }
+            )
+        }
+        container.addView(divider(topMargin = 8))
+        container.addView(guideRow("동선", guide.route, Palette.TEAL, top = 8))
+
+        val root = FrameLayout(this).apply {
+            setPadding(dp(10), dp(4), dp(10), 0)
+            addView(container, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+            tag = "overlay_guide_root"
+        }
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        )
+        lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        lp.y = dp(42) + statusBarHeight()
+        try {
+            wm.addView(root, lp)
+            guideView = root
+        } catch (e: Exception) {
+            toastMain("공략을 띄우지 못했어 (${e.javaClass.simpleName}).")
+        }
+    }
+
+    private fun guideRow(label: String, text: String, labelColor: Int, top: Int = 5): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = marginParams(top = top)
+        }
+        row.addView(textView(label, 12f, labelColor, true).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(30), LinearLayout.LayoutParams.WRAP_CONTENT)
+        })
+        row.addView(textView(text, 12f, Palette.TEXT).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        return row
+    }
+
+    private fun removeGuide() {
+        val v = guideView ?: return
+        try {
+            windowManager?.removeView(v)
+        } catch (e: Exception) {
+            // 이미 제거됨
+        }
+        guideView = null
     }
 
     private fun removeResult() {
@@ -563,6 +724,8 @@ class OverlayService : Service() {
         running = false
         isRunning = false
         analyzing = false
+        guideLoading = false
+        removeGuide()
         try {
             virtualDisplay?.release()
         } catch (e: Exception) {
@@ -603,6 +766,7 @@ class OverlayService : Service() {
     override fun onDestroy() {
         shuttingDown = true
         removeResult()
+        removeGuide()
         removeBubble()
         releaseCapture()
         analyzerExecutor.shutdownNow()
@@ -617,16 +781,18 @@ class OverlayService : Service() {
 }
 
 /**
- * 화면 가장자리에 붙는 작은 버블. 드래그하면 움직이고, 그냥 누르면 onTap(캡처·판정)을 부른다.
- * 이모지·글자 없이 도형만 그린다.
+ * 화면 가장자리에 붙는 작은 버블. 드래그하면 움직이고, 그냥 누르면 onTap(캡처·판정),
+ * 길게 누르면 onLongPress(내 파티 공략)을 부른다. 이모지·글자 없이 도형만 그린다.
  */
+@SuppressLint("ViewConstructor")
 class BubbleView(
     context: Context,
     private val wm: WindowManager,
     private val params: WindowManager.LayoutParams,
     private val screenW: Int,
     private val screenH: Int,
-    private val onTap: () -> Unit
+    private val onTap: () -> Unit,
+    private val onLongPress: () -> Unit = {}
 ) : View(context) {
 
     private val density = resources.displayMetrics.density
@@ -637,6 +803,15 @@ class BubbleView(
     private var startX = 0
     private var startY = 0
     private var dragging = false
+    private var longPressed = false
+    private var gradient: LinearGradient? = null
+    private val longPressRunnable = Runnable {
+        if (!dragging && !longPressed) {
+            longPressed = true
+            animate().scaleX(1f).scaleY(1f).setDuration(80).start()
+            performLongClick()
+        }
+    }
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val flatPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -648,8 +823,20 @@ class BubbleView(
     }
 
     init {
-        contentDescription = "카제나 헬퍼 버블 — 누르면 화면을 읽어 1순위 추천을 보여줘"
+        contentDescription = "카제나 헬퍼 버블 — 누르면 화면을 읽어 1순위 추천, 길게 누르면 내 파티 공략"
         isClickable = true
+        isLongClickable = true
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        val cx = w / 2f
+        val cy = h / 2f
+        val r = min(cx, cy) - 3f * density
+        gradient = LinearGradient(
+            cx - r, cy - r, cx + r, cy + r,
+            Palette.ACCENT, Palette.TEAL, Shader.TileMode.CLAMP
+        )
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -658,15 +845,19 @@ class BubbleView(
         val r = min(cx, cy) - 3f * density
         // 바깥 헤일로
         flatPaint.style = Paint.Style.FILL
+        flatPaint.shader = null
         flatPaint.color = 0x337C5CFF
         canvas.drawCircle(cx, cy, r + 3f * density, flatPaint)
-        // 보라→민트 그라데이션 원
-        fillPaint.style = Paint.Style.FILL
-        fillPaint.shader = LinearGradient(
-            cx - r, cy - r, cx + r, cy + r,
-            Palette.ACCENT, Palette.TEAL, Shader.TileMode.CLAMP
-        )
-        canvas.drawCircle(cx, cy, r, fillPaint)
+        // 보라→민트 그라데이션 원 (셰이더는 onSizeChanged에서 미리 만들어 둔다)
+        val shader = gradient
+        if (shader != null) {
+            fillPaint.style = Paint.Style.FILL
+            fillPaint.shader = shader
+            canvas.drawCircle(cx, cy, r, fillPaint)
+        } else {
+            flatPaint.color = Palette.ACCENT
+            canvas.drawCircle(cx, cy, r, flatPaint)
+        }
         // 안쪽 어두운 원
         flatPaint.shader = null
         flatPaint.color = 0xE610141F.toInt()
@@ -700,6 +891,8 @@ class BubbleView(
                 startX = params.x
                 startY = params.y
                 dragging = false
+                longPressed = false
+                postDelayed(longPressRunnable, ViewConfiguration.getLongPressTimeout().toLong())
                 // 누르는 동안 살짝 커지게
                 animate().scaleX(1.08f).scaleY(1.08f).setDuration(80).start()
                 return true
@@ -707,7 +900,10 @@ class BubbleView(
             MotionEvent.ACTION_MOVE -> {
                 val dx = event.rawX - downRawX
                 val dy = event.rawY - downRawY
-                if (!dragging && hypot(dx, dy) > slop) dragging = true
+                if (!dragging && hypot(dx, dy) > slop) {
+                    dragging = true
+                    removeCallbacks(longPressRunnable)
+                }
                 if (dragging) {
                     params.x = (startX + dx.toInt()).coerceIn(0, maxOf(0, screenW - sizePx))
                     params.y = (startY + dy.toInt()).coerceIn(0, maxOf(0, screenH - sizePx))
@@ -719,8 +915,11 @@ class BubbleView(
                 return true
             }
             MotionEvent.ACTION_UP -> {
+                removeCallbacks(longPressRunnable)
                 animate().scaleX(1f).scaleY(1f).setDuration(80).start()
-                if (dragging) {
+                if (longPressed) {
+                    longPressed = false
+                } else if (dragging) {
                     // 좌우 가장자리로 붙이기
                     params.x = if (params.x + sizePx / 2 < screenW / 2) 0 else maxOf(0, screenW - sizePx)
                     try {
@@ -733,6 +932,8 @@ class BubbleView(
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(longPressRunnable)
+                longPressed = false
                 animate().scaleX(1f).scaleY(1f).setDuration(80).start()
                 return true
             }
@@ -743,6 +944,12 @@ class BubbleView(
     override fun performClick(): Boolean {
         super.performClick()
         onTap()
+        return true
+    }
+
+    override fun performLongClick(): Boolean {
+        super.performLongClick()
+        onLongPress()
         return true
     }
 }

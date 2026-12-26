@@ -23,7 +23,7 @@ object MlKitOcr {
         val image = InputImage.fromBitmap(bitmap, 0)
         val task = recognizer.process(image)
         val result = Tasks.await(task, 12, TimeUnit.SECONDS)
-        return result.text ?: ""
+        return result.text
     }
 
     /** 원본 비트맵의 일부 영역만 잘라서 인식. */

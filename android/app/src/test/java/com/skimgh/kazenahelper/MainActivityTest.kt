@@ -292,6 +292,68 @@ class MainActivityTest {
     }
 
     @Test
+    fun homeTabShowsUsageGuidePartyGuideAndChaosRoute() {
+        val activity = launch()
+        // 3초 사용법
+        assertTrue(hasTextContaining(activity, "이 앱 뭐 하는 앱이야?"))
+        assertTrue(hasTextContaining(activity, "3초 사용법"))
+        assertTrue(hasTextContaining(activity, "게임 중 버블 톡"))
+        assertTrue(hasTextContaining(activity, "캐릭·카드 탭"))
+        assertTrue(hasTextContaining(activity, "체크·일정 탭"))
+        assertTrue(hasTextContaining(activity, "1순위 추천과 이유 한 줄"))
+        // 내 파티 제거·선택 한눈에 (파티 없음 → 역할별 기본)
+        assertTrue(hasTextContaining(activity, "내 파티 제거·선택 한눈에"))
+        assertTrue(hasTextContaining(activity, "역할별 기본 가이드"))
+        assertTrue(hasTextContaining(activity, "기본 방어·실드 카드 제거 우선"))
+        assertTrue(hasTextContaining(activity, "기본 공격 카드 제거 우선"))
+        assertTrue(hasTextContaining(activity, "1층 엘리트·상점 제거 → 2층 물음표 → 붕괴 시 심리 상담"))
+        // 카오스 길 선택(동선 가이드)
+        assertTrue(hasTextContaining(activity, "카오스 길 선택 (동선 가이드)"))
+        assertTrue(hasTextContaining(activity, "물음표(사건) → 상점(노랑) → 엘리트(보라) → 일반 전투(빨강)"))
+        assertTrue(hasTextContaining(activity, "외곽 — 여유 있으면 엘리트로 장비·크레딧을 챙기고"))
+        assertTrue(hasTextContaining(activity, "중심부 — 물음표(사건) 위주로 복제·신 번뜩임을 노려"))
+        assertTrue(hasTextContaining(activity, "'기억 소거' 대신 '심리 상담' 선택"))
+        // 헤더 버전
+        assertTrue(hasTextContaining(activity, "v1.0.1"))
+    }
+
+    @Test
+    fun homePartyGuideShowsFavoritePartyRemoveAndPickNotes() {
+        val store = ChecklistStore(context)
+        store.save(
+            ChecklistRules.Checklist(
+                favorites = listOf("메이린", "베로니카", "레이", "미카"),
+                targets = emptyList()
+            )
+        )
+        val activity = launch()
+        assertTrue(hasTextContaining(activity, "즐겨찾기 파티 기준"))
+        // 메이린
+        assertTrue(hasTextContaining(activity, "화룡경천·기본 방어 제거"))
+        assertTrue(hasTextContaining(activity, "공방일체 II·승룡각 V·화룡의 보석·향족의 정신 우선"))
+        // 베로니카
+        assertTrue(hasTextContaining(activity, "기본 공격(속사탄)·금선화의 환상·결심의 펜던트·폭격 준비 제거"))
+        assertTrue(hasTextContaining(activity, "숨돌리기·발사 준비·코왈스키 경 우선 (복제: 숨돌리기)"))
+        // 레이
+        assertTrue(hasTextContaining(activity, "공격 카드 1장은 유지 (2돌 회복 트리거)"))
+        assertTrue(hasTextContaining(activity, "공명하는 어둠·암흑 응집 우선 (공격 카드 1장 유지)"))
+        // 미카
+        assertTrue(hasTextContaining(activity, "기본 공격(물의 화살)·물의 보호막·파도의 가호·소용돌이 제거"))
+        assertTrue(hasTextContaining(activity, "물의 근원 우선 (복제 2회)"))
+        // 역할 배지
+        assertTrue(hasTextContaining(activity, "서포터"))
+    }
+
+    @Test
+    fun checkTabSubtitlesArePlainAndConcise() {
+        val activity = launch()
+        clickTab(activity, 2)
+        assertTrue(hasTextContaining(activity, "즐겨찾기 0명 · 내 파티를 골라 두면 인식 결과에 표시돼."))
+        assertTrue(hasTextContaining(activity, "목표 0장 · 목표 카드를 골라 두면 인식 결과에 표시돼."))
+        assertFalse("옛 기술적 문구가 남아 있음", hasTextContaining(activity, "표시가 붙어. 점수는 바뀌지 않아"))
+    }
+
+    @Test
     fun privacyCopyInUiHasNoPersonalNames() {
         val activity = launch()
         for (tab in 0..3) {

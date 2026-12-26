@@ -1,4 +1,4 @@
-# 카제나 헬퍼 모바일 (Android) v1.0.0
+# 카제나 헬퍼 모바일 (Android) v1.0.1
 
 카오스 제로 나이트메어 판단 보조 앱. **100% 읽기 전용** — 화면을 읽고 판단만 보여준다.
 게임 조작·터치 주입·접근성 서비스·메모리 읽기·입력 자동화는 하지 않는다.
@@ -9,20 +9,25 @@ PC(`카제나 헬퍼 v0.4.0`)와 **같은 `game_data.json` 한 파일**을 쓰�
 | --- | --- |
 | 앱 이름 | `카제나 헬퍼 모바일` |
 | 패키지명 | `com.skimgh.kazenahelper` |
-| 버전 | `1.0.0` (`versionCode 1`) |
+| 버전 | `1.0.1` (`versionCode 2`) |
 | 최소 / 대상 | Android 8.0 (API 26) / Android 14 (API 34) |
 | 언어 | Kotlin 1.9.24 · AGP 8.5.2 · Gradle 8.7 · JDK 17 |
 | OCR | Google ML Kit 한국어 번들 모델(`com.google.mlkit:text-recognition-korean:16.0.1`) — 온디바이스·오프라인 |
 | 서명 | debug 키(CN=Android Debug, 인증서 SHA-256 `c10db2e5…0a48`) — 개인 설치용 |
-| APK | `/workspace/downloads/kazena-helper-mobile-v1.0.0.apk` — **49,761,679 bytes** (debug 서명), SHA-256 `f57ede7b5b77eaf93474b76172e326e389c911d0d290203c28317b5fcf6a87b2` |
+| APK | `/workspace/downloads/kazena-helper-mobile-v1.0.1.apk` — **49,658,497 bytes** (debug 서명), SHA-256 `274d60e4d74675788acd8b643e4db75d5e45479b673586abaae8cd4b1a7fb662` |
 
 ## 기능
 
 ### 1. 홈 · 오버레이
+- **3초 사용법 카드**(v1.0.1): 앱을 처음 열어도 무엇을 하는 앱인지 바로 보이도록 `게임 중 버블 톡 / 캐릭·카드 탭 / 체크·일정 탭` 세 줄로 설명
+- **내 파티 제거·선택 한눈에 카드**(v1.0.1): 체크 탭의 즐겨찾기 파티를 기준으로 전투원별 `제거 추천`·`선택·복제 우선`을 한눈에. 파티가 없으면 역할별(딜러/서포터/탱커) 기본 가이드
+  - `ChaosGuide.kt`가 `game_data.json`의 `save_data`(시작 카드 제거 / 복제 N회 / 그 밖의 제거), `copy_cards`·`remove_cards`, `job_role`에서 뽑는다. 메이린·베로니카·레이·미카는 카드 목록과 대조해 확인한 특수 메모를 우선한다.
+- **카오스 길 선택(동선 가이드) 카드**(v1.0.1): 기본 순서 `물음표(사건) → 상점(노랑) → 엘리트(보라) → 일반 전투(빨강)`, 1층(외곽)·2층(중심부) 요령, 핵심 팁(1명 집중 육성·회복으로 스트레스 낮추기·붕괴 시 `기억 소거` 대신 `심리 상담`)
 - **플로팅 버블**: `오버레이 시작` → 화면 캡처 동의 후 화면 가장자리에 작은 버블이 뜬다.
   - 드래그: 이동(놓으면 좌우 가장자리로 붙음)
   - 한 번 누르기: 현재 화면을 **그 순간에만** 캡처 → 왼쪽/가운데/오른쪽 **3칸 분할 OCR** →
     선택지 이름을 못 찾으면 **전체 화면 OCR 자동 재시도** → 순위 판정
+  - 길게 누르기(또는 결과 배지의 `공략` 버튼, v1.0.1): 게임 위에 **내 파티 공략 카드**를 띄운다 — 즐겨찾기 파티의 전투원별 `제거`·`선택` 한 줄과 `동선 한 줄`(`1층 엘리트·상점 제거 → 2층 물음표 → 붕괴 시 심리 상담`), `닫기`로 바로 닫힘
   - 결과 배지(화면 위, 반투명): `1순위 추천` + 이름 + **이유 한 줄** + 차선 후보(최대 3개) + 주의 문구.
     `닫기` 또는 배지 터치로 닫고, 15초 뒤 자동으로 사라진다.
     이름을 하나도 못 찾으면 `판정 보류`와 함께 인식 원문 일부를 보여준다.
@@ -40,6 +45,7 @@ PC(`카제나 헬퍼 v0.4.0`)와 **같은 `game_data.json` 한 파일**을 쓰�
 ### 3. 체크
 - **파티 프리셋** `메이린·베로니카·레이`, `베릴·블레이즈벨·미카`, 전체 해제
 - **즐겨찾기 전투원** 칩, **목표 카드** 검색·칩 선택 — `SharedPreferences`에 유지
+  (v1.0.1: `내 파티를 골라 두면 인식 결과에 표시돼` / `목표 카드를 골라 두면 인식 결과에 표시돼`로 쉬운 말로 다듬음)
 - 인식 결과 이유에 `체크리스트 즐겨찾기 전투원` / `체크리스트 목표 카드` 표시가 붙는다.
   **표시만 붙고 점수는 바뀌지 않는다**(PC와 같은 규칙).
 - **조합 현황(즐겨찾기 기준)**: 완성 / 한 명 부족 / 멀음, 부족한 역할, 육성 우선순위
@@ -102,6 +108,13 @@ PC(`카제나 헬퍼 v0.4.0`)와 **같은 `game_data.json` 한 파일**을 쓰�
 - 원격 동기화로 받은 데이터는 다음 `build`가 아니라 앱 안 캐시에만 반영된다(앱 재시작 후에도 유지).
 - 최초 버전(v1.0.0)에는 PC의 "보유 목록(owned)"은 없다. 체크리스트 즐겨찾기는 표시용이며 점수에는 영향이 없다.
 
+## 하단 탭바 (v1.0.1 수정)
+- 4칸 모두 `layout_weight=1`·`layout_width=0dp`인 같은 폭 탭 컨테이너
+- 표시선(20×3dp)과 라벨은 **같은 탭 컨테이너의 가운데 정렬**로만 배치(따로 계산한 오프셋 없음)
+- 라벨은 한 줄(`singleLine`) + 자동 크기 조절(9~12sp)이라 320·360·412dp 폭에서도 줄바꿈·말줄임 없음
+- 탭당 최소 높이 48dp(터치 영역), 좌우 8dp 여백, 라벨 `홈·오버레이 / 캐릭·카드 / 체크 / 일정·쿠폰`
+- `WindowCompat.setDecorFitsSystemWindows(window, false)` + `WindowInsetsCompat`으로 상태 바·디스플레이 컷아웃·내비게이션 바·IME 인셋을 루트 패딩에 반영 → 3버튼 내비게이션 위에 탭바가 항상 올라앉음
+
 ## 구조
 
 ```
@@ -116,16 +129,17 @@ android/
 │  │  ├─ Logic.kt           ← 조합 상태·추천·리세 판정(PC logic.py 이식)
 │  │  ├─ Schedule.kt        ← KST D-Day 계산(PC schedule.py 이식)
 │  │  ├─ Checklist.kt       ← 체크리스트 정리·SharedPreferences 저장
+│  │  ├─ ChaosGuide.kt      ← 카오스 제거·선택 공략(특수 4명 + save_data 파싱 + 역할 폴백)
 │  │  ├─ SlotOcr.kt         ← 3칸 분할 기하·전체 화면 폴백·Analyzer
 │  │  ├─ MlKitOcr.kt        ← ML Kit 한국어 번들 OCR(온디바이스)
 │  │  ├─ OverlayService.kt  ← mediaProjection 전경 서비스·버블·결과 배지
 │  │  ├─ MainActivity.kt    ← 4탭 다크 테마 UI(이모지 없음)
 │  │  └─ Ui.kt              ← 색·카드·배지·칩(FlowLayout) 도우미
-│  ├─ res/values (colors·themes·strings) · drawable(벡터 아이콘) · mipmap-anydpi-v26(adaptive icon)
+│  ├─ res/values (colors·themes·strings) · drawable(벡터 아이콘) · mipmap-anydpi(adaptive icon)
 │  └─ AndroidManifest.xml
-├─ app/src/test/java/com/skimgh/kazenahelper/ ← Robolectric/JUnit 단위 테스트 76개
+├─ app/src/test/java/com/skimgh/kazenahelper/ ← Robolectric/JUnit 단위 테스트 94개
 ├─ tools/sync_assets.py                        ← PC 데이터 → Android assets 동기화·매니페스트 검증
-└─ docs/release-notes-v1.0.0.md
+└─ docs/release-notes-v1.0.0.md · release-notes-v1.0.1.md
 ```
 
 ## 빌드 · 테스트
@@ -141,25 +155,28 @@ cd android
 # 결과 APK: app/build/outputs/apk/debug/app-debug.apk
 ```
 
-### 테스트 76개
+### 테스트 94개 (v1.0.1 기준)
 
 | 테스트 | 개수 | 내용 |
 | --- | --- | --- |
-| `GameDataTest` | 23 | 번들 JSON ↔ 매니페스트(크기·SHA-256), 스키마 검사 통과·불량 데이터 거절, **F-1 오를레아 고유 카드**, **R-3 누락 카드·복제/제거 태그**, **R-4 활성 8명(카드·원소·등급·직업)**, **L-2 혼합 경고**, **N-5 2글자 이름 조사 경계**, 짧은 이름 오탐 방지, 별칭(숨 고르기→숨돌리기), 동점 역할 힌트, 긴 카드 이름 우선, 오인식 허용, 체크리스트 표시가 점수를 바꾸지 않음, 보유 점수 반영, 개인정보 금지 문자열 없음 |
-| `LogicScheduleTest` | 25 | 조합 상태(완성/한 명 부족/멀음·대안), 추천(역할·육성 순서), 리세 판정, **D-Day**(D-4/D-3/오늘 마감/마감·urgent), ROAD2027MAP 기한, 픽업·이벤트 상태(예정/진행 중/진행 중(종료일 없음)/오늘 마감), 배지 문구·스타일, 기간 표기, 3칸 분할 기하 4종, 분할→전체 폴백 3종, `Analyzer` 오케스트레이션, 이유 한 줄 |
-| `ChecklistRepositoryTest` | 15 | 체크리스트 정리(중복·모르는 이름·빈 값 제거), SharedPreferences 저장·토글·해제, 깨진 저장값 무시, 번들 로드, 조작된 캐시 무시, **원격 동기화 SHA-256 검증·캐시 저장**, 잘못된 해시/크기/스키마/JSON/매니페스트 거절, 오프라인 폴백, 더 새로운 검증 캐시 사용, 허용 호스트 제한, LF 줄바꿈 해시 정규화 |
-| `MainActivityTest` | 13 | 매니페스트 권한·`mediaProjection` 전경 서비스·접근성/마이크 권한 없음, 중립 문자열, 홈 탭 오버레이·권한 체크리스트, 권한 없을 때 설정 안내, 수동 판정(1순위·순위·빈 입력 오류·체크리스트 표시), 캐릭·카드 검색·펼침·직업 필터·특별 구조 요청 풀, 체크 탭 프리셋·칩·목표 카드·조합 현황·전체 해제, 일정 탭 쿠폰·D-Day 배지·코드 복사·동기화 버튼, 탭 전환 데이터, 개인정보 문자열 없음 |
+| `GameDataTest` | 23 | 번들 JSON ↔ 매니페스트(크기·SHA-256), 스키마 검사 통과·불량 데이터 거절, 오를레아 고유 카드, 누락 카드·복제/제거 태그, 활성 8명, 혼합 경고, 조사 경계, 짧은 이름 오탐 방지, 별칭, 오인식 허용, 체크리스트 표시가 점수를 바꾸지 않음, 개인정보 금지 문자열 없음 |
+| `LogicScheduleTest` | 25 | 조합 상태(완성/한 명 부족/멀음·대안), 추천(역할·육성 순서), 리세 판정, D-Day(D-4/D-3/오늘 마감/마감·urgent), ROAD2027MAP 기한, 픽업·이벤트 상태, 배지 문구·스타일, 기간 표기, 3칸 분할 기하 4종, 분할→전체 폴백 3종, `Analyzer` 오케스트레이션, 이유 한 줄 |
+| `ChecklistRepositoryTest` | 15 | 체크리스트 정리(중복·모르는 이름·빈 값 제거), SharedPreferences 저장·토글·해제, 깨진 저장값 무시, 번들 로드, 조작된 캐시 무시, 원격 동기화 SHA-256 검증·캐시 저장, 잘못된 해시/크기/스키마/JSON/매니페스트 거절, 오프라인 폴백, 더 새로운 검증 캐시 사용, 허용 호스트 제한, LF 줄바꿈 해시 정규화 |
+| `MainActivityTest` | 16 | 매니페스트 권한·`mediaProjection` 전경 서비스·접근성/마이크 권한 없음, 중립 문자열, 홈 탭 오버레이·권한 체크리스트, 권한 없을 때 설정 안내, 수동 판정, 캐릭·카드 검색·펼침·직업 필터·특별 구조 요청 풀, 체크 탭 프리셋·칩·목표 카드·조합 현황·전체 해제, 일정 탭 쿠폰·D-Day 배지·코드 복사·동기화 버튼, 탭 전환 데이터, **3초 사용법·내 파티 공략·카오스 동선 가이드 카드**, 체크 탭 쉬운 말 부제, 개인정보 문자열 없음 |
+| `ChaosGuideTest` | 11 | 카오스 동선 상수, 파티 없음→역할별 기본(딜러/서포터/탱커), 특수 메모 4명(메이린·베로니카·레이·미카) 정확값, 특수 메모 카드 이름을 `game_data.json` 카드 목록과 대조, `save_data` 제거·복제 파싱(하이데마리·힐데·테네브리아), 에테아 "모두 제거" 파싱, 휴고 역할 폴백+확인된 카드, 카드 데이터 없는 루카스·니아 역할 폴백, 42명 전원 메모 비어 있지 않음, 즐겨찾기 순서 유지 |
+| `TabBarLayoutTest` | 4 | 320·360·412dp에서 4탭 동일 폭(차이 ≤1px), 표시선·라벨·탭 칸 중심 차이 ≤1px, 좌우 여백 ≥8dp, 탭 48dp 터치, 한 줄·말줄임 0·글자 넘침 0, 라벨/탭 겹침 0, 활성 탭 하나만 민트 표시선, 탭 라벨·v1.0.1 배지, 시스템 바·IME 인셋으로 탭바가 내비게이션 바 위에 위치, 홈/체크 가이드 카드 360dp 넘침 0·이모지 0 |
 
-## 검증 결과 (2026-12-27, v1.0.0)
+## 검증 결과 (2026-12-27, v1.0.1)
 
-- `./gradlew --no-daemon testDebugUnitTest` → **BUILD SUCCESSFUL**, 단위 테스트 **76개 전부 통과**(실패 0 · 오류 0 · 건너뜀 0)
+- `./gradlew --no-daemon lintDebug` → **BUILD SUCCESSFUL**, **0 errors, 4 warnings**(모두 새 라이브러리 버전 안내 `GradleDependency` — 오프라인 캐시 유지로 그대로 둠)
+- `./gradlew --no-daemon testDebugUnitTest` → **BUILD SUCCESSFUL**, 단위 테스트 **94개 전부 통과**(실패 0 · 오류 0 · 건너뜀 0)
 - `./gradlew --no-daemon assembleDebug` → **BUILD SUCCESSFUL**
-- `aapt dump badging`: `package: name='com.skimgh.kazenahelper' versionCode='1' versionName='1.0.0'`, `sdkVersion:'26'`, `targetSdkVersion:'34'`, `application-label:'카제나 헬퍼 모바일'`
+- `aapt dump badging`: `package: name='com.skimgh.kazenahelper' versionCode='2' versionName='1.0.1'`, `sdkVersion:'26'`, `targetSdkVersion:'34'`, `application-label:'카제나 헬퍼 모바일'`
   - 권한: `INTERNET` · `ACCESS_NETWORK_STATE` · `SYSTEM_ALERT_WINDOW` · `FOREGROUND_SERVICE` · `FOREGROUND_SERVICE_MEDIA_PROJECTION` · `POST_NOTIFICATIONS` (+ androidx 내부 `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`)
 - `aapt dump xmltree`: `OverlayService` `exported=false` · `foregroundServiceType=0x20`(mediaProjection)
 - `apksigner verify --print-certs`: v2 서명 검증 통과, CN=Android Debug, 인증서 SHA-256 `c10db2e5dfdd1b43fce7249e69eee24c0af7c0a6a17ecbe72c1f5e0075e80a48`
 - APK 안 `assets/game_data.json` 24,030 bytes · SHA-256 `e4e667c8137d74c70092be47d9c528fc3e76f5a771ba2cea68f65acf8a3ac62a` — PC 원본·매니페스트와 일치
 - APK 안 ML Kit 한국어 번들 모델 확인: `assets/mlkit-google-ocr-models/gocr/gocr_models/line_recognition_legacy_mobile/Kore_ctc/…`, `lib/*/libmlkit_google_ocr_pipeline.so` (arm64-v8a · armeabi-v7a · x86 · x86_64)
-- APK 크기 49,761,679 bytes · SHA-256 `f57ede7b5b77eaf93474b76172e326e389c911d0d290203c28317b5fcf6a87b2`
+- APK 크기 49,658,497 bytes · SHA-256 `274d60e4d74675788acd8b643e4db75d5e45479b673586abaae8cd4b1a7fb662`
 - APK 안 문자열(assets·res·dex)에 개인정보 금지 문자열(실명·연락처·AI 이름 등) 0건
 - PC 회귀 확인: `python3 scripts/validate_data.py` 검증 통과, `python3 -m unittest discover -s tests` **152개 OK**(건너뜀 1 — 디스플레이 없는 환경의 UI 테스트)

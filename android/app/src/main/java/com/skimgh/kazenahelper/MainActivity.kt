@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
@@ -16,6 +17,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.text.Editable
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
@@ -30,6 +32,10 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import java.time.LocalDate
 import java.util.concurrent.Executors
 
@@ -38,6 +44,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         /** 앱 시작 시 백그라운드 자동 동기화(하루 1회). 단위 테스트에서는 끈다. */
         var autoSyncEnabled: Boolean = true
+        const val VERSION_FALLBACK = "1.0.1"
     }
 
     private lateinit var repository: DataRepository
@@ -142,10 +149,12 @@ class MainActivity : AppCompatActivity() {
         tabBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Palette.SURFACE)
-            setPadding(dp(4), dp(4), dp(4), dp(6))
+            setPadding(dp(8), dp(4), dp(8), dp(6))
+            isBaselineAligned = false
         }
         root.addView(tabBar)
         setContentView(root)
+        applySystemBarInsets(root)
 
         refresh()
         autoSyncIfNeeded()
@@ -162,6 +171,38 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    /**
+     * Android 15+ edge-to-edge와 갤럭시 3버튼 내비게이션 바 모두에서
+     * 하단 탭바가 항상 시스템 바 위에 오도록 인셋을 직접 반영한다.
+     */
+    private fun applySystemBarInsets(root: View) {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
+        WindowInsetsControllerCompat(window, root).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+            insets
+        }
+        ViewCompat.requestApplyInsets(root)
+    }
+
+    private fun appVersionName(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: VERSION_FALLBACK
+    } catch (e: Exception) {
+        VERSION_FALLBACK
+    }
+
     // ---------------------------------------------------------------- 기본 UI
 
     private fun buildHeader(): View {
@@ -174,12 +215,16 @@ class MainActivity : AppCompatActivity() {
         col.addView(textView("카제나 헬퍼 모바일", 19f, Palette.TEXT, true))
         col.addView(textView("화면을 읽고 판정만 해 · 조작 없음 · 읽기 전용", 11f, Palette.MUTED).apply { layoutParams = marginParams(top = 3) })
         header.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(badgeView("v1.0.0", Palette.TEXT, Palette.SURFACE2))
+        header.addView(badgeView("v${appVersionName()}", Palette.TEXT, Palette.SURFACE2))
         return header
     }
 
-    private fun tabTitles() = listOf("홈 · 오버레이", "캐릭 · 카드", "체크", "일정 · 쿠폰")
+    private fun tabTitles() = listOf("홈·오버레이", "캐릭·카드", "체크", "일정·쿠폰")
 
+    /**
+     * 하단 탭바: 4칸 모두 같은 폭(weight 1)의 탭 컨테이너 안에서
+     * 표시선과 라벨을 같은 가운데 정렬로만 배치한다(따로 계산한 오프셋 없음).
+     */
     private fun rebuildTabBar() {
         tabBar.removeAllViews()
         for ((i, title) in tabTitles().withIndex()) {
@@ -187,8 +232,10 @@ class MainActivity : AppCompatActivity() {
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(0, dp(6), 0, dp(4))
+                setPadding(dp(2), dp(6), dp(2), dp(6))
+                minimumHeight = dp(48)
                 isClickable = true
+                isFocusable = true
                 tag = "tab_$i"
                 setOnClickListener {
                     if (currentTab != i) {
@@ -198,13 +245,24 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             val dot = View(this).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(18), dp(3))
+                layoutParams = LinearLayout.LayoutParams(dp(20), dp(3))
                 background = roundedBg(if (selected) Palette.TEAL else Palette.SURFACE, 2f)
+                tag = "tab_indicator_$i"
             }
             item.addView(dot)
-            item.addView(textView(title, 11.5f, if (selected) Palette.TEXT else Palette.MUTED, selected).apply {
-                layoutParams = marginParams(top = 6)
-            })
+            val label = textView(title, 11.5f, if (selected) Palette.TEXT else Palette.MUTED, selected).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6) }
+                gravity = Gravity.CENTER
+                maxLines = 1
+                isSingleLine = true
+                ellipsize = TextUtils.TruncateAt.END
+                setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, TypedValue.COMPLEX_UNIT_SP)
+                tag = "tab_label_$i"
+            }
+            item.addView(label)
             tabBar.addView(item, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         }
     }
@@ -242,11 +300,18 @@ class MainActivity : AppCompatActivity() {
         }
         scroll.addView(col)
 
+        // 3초 사용법
+        col.addView(buildUsageCard())
+
+        // 내 파티 제거·선택 한눈에 (체크 탭 즐겨찾기 기준)
+        col.addView(buildPartyGuideCard(d).apply { layoutParams = marginParams(top = 12) })
+
         val running = OverlayService.isRunning
         val overlay = sectionCard(
             "플로팅 버블",
-            "게임 화면 위에 떠 있는 버블을 한 번 누르면 지금 화면을 읽어 1순위를 보여줘."
+            "게임 화면 위 버블을 한 번 누르면 지금 화면을 읽어 1순위를, 길게 누르면 내 파티 공략을 띄워."
         )
+        overlay.layoutParams = marginParams(top = 12)
         val statusRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -305,16 +370,19 @@ class MainActivity : AppCompatActivity() {
         overlay.addView(space(10))
         overlay.addView(
             textView(
-                "버블을 누를 때만 화면을 캡처해 온디바이스 OCR(ML Kit 한국어)로 읽고 1순위 추천·이유·주의를 띄워. 게임을 조작하거나 버튼을 누르는 기능은 없어. 오프라인에서도 동작해.",
+                "버블을 누를 때만 화면을 읽어. 게임 조작은 하지 않고, 인터넷 없이 폰 안에서만 동작해.",
                 11f, Palette.MUTED
             )
         )
         col.addView(overlay)
 
+        // 카오스 길 선택(동선 가이드)
+        col.addView(buildChaosRouteCard().apply { layoutParams = marginParams(top = 12) })
+
         // 수동 판정
         val manual = sectionCard(
             "스크린샷 · 직접 입력으로 확인",
-            "오버레이를 켜지 않아도 선택지 이름을 적거나 스크린샷을 골라 바로 판정할 수 있어."
+            "오버레이 없이 선택지 이름을 적거나 스크린샷으로 바로 확인해."
         )
         manual.layoutParams = marginParams(top = 12)
         val edit = EditText(this).apply {
@@ -358,6 +426,138 @@ class MainActivity : AppCompatActivity() {
             layoutParams = marginParams(top = 14)
         })
         return scroll
+    }
+
+    private fun buildUsageCard(): LinearLayout {
+        val card = sectionCard("이 앱 뭐 하는 앱이야?", "3초 사용법 — 이 세 가지만 알면 돼.")
+        card.tag = "home_usage_card"
+        card.addView(
+            guideNumberRow(
+                "1", "게임 중 버블 톡",
+                "카오스 번뜩임(카드 3장)이나 리세 결과가 떴을 때 화면 옆 버블을 누르면, 화면을 읽어 1순위 추천과 이유 한 줄을 게임 위에 띄워.",
+                Palette.TEAL
+            )
+        )
+        card.addView(
+            guideNumberRow(
+                "2", "캐릭·카드 탭",
+                "캐릭터별 고유 카드, 복제·제거 추천, 세이브 데이터 공략을 바로 찾아봐.",
+                Palette.ACCENT
+            )
+        )
+        card.addView(
+            guideNumberRow(
+                "3", "체크·일정 탭",
+                "내 파티와 목표 카드를 체크해 두면 인식 결과에 표시되고, 쿠폰·픽업 마감 D-Day를 모아 봐.",
+                Palette.GOLD
+            )
+        )
+        return card
+    }
+
+    private fun guideNumberRow(number: String, title: String, body: String, accent: Int): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = marginParams(top = 10)
+        }
+        row.addView(textView(number, 11f, Palette.BG, bold = true).apply {
+            gravity = Gravity.CENTER
+            setBackground(ovalBg(accent))
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply { topMargin = dp(1) }
+        })
+        row.addView(hspace(8))
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(textView(title, 13f, Palette.TEXT, true))
+        col.addView(textView(body, 12f, Palette.MUTED).apply { layoutParams = marginParams(top = 2) })
+        row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        return row
+    }
+
+    /** 홈 탭: 체크리스트 즐겨찾기 파티의 제거·선택 공략. 파티가 없으면 역할별 기본. */
+    private fun buildPartyGuideCard(d: GameData): LinearLayout {
+        val guide = ChaosGuide.forFavorites(checklist.favorites, d)
+        val subtitle = if (guide.partyBased) {
+            "체크 탭에서 고른 즐겨찾기 파티 기준 — 지울 카드와 고를 카드만 모았어."
+        } else {
+            "아직 고른 파티가 없어서 역할별 기본 가이드야. 체크 탭에서 파티를 고르면 바뀌어."
+        }
+        val card = sectionCard("내 파티 제거·선택 한눈에", subtitle)
+        card.tag = "home_party_guide_card"
+        for ((idx, note) in guide.notes.withIndex()) {
+            if (idx > 0) card.addView(divider(topMargin = 10))
+            card.addView(memberGuideBlock(note, showRoleBadge = guide.partyBased))
+        }
+        card.addView(divider(topMargin = 10))
+        card.addView(guideLabeledRow("동선", guide.route, Palette.TEAL, top = 8))
+        return card
+    }
+
+    private fun memberGuideBlock(note: ChaosGuide.MemberNote, showRoleBadge: Boolean): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = marginParams(top = 10)
+            tag = "guide_member_${note.name}"
+        }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        head.addView(textView(note.name, 14f, Palette.TEXT, true))
+        if (showRoleBadge) {
+            head.addView(hspace(6))
+            head.addView(badgeView(note.role, Palette.MUTED, Palette.SURFACE2, 10f))
+            if (note.source == "role") {
+                head.addView(hspace(4))
+                head.addView(badgeView("역할 기본", Palette.GOLD, Palette.GOLD_DIM, 10f))
+            }
+        }
+        box.addView(head)
+        box.addView(guideLabeledRow("제거", note.remove, Palette.GOLD, top = 5))
+        box.addView(guideLabeledRow("선택", note.pick, Palette.TEAL, top = 3))
+        return box
+    }
+
+    private fun guideLabeledRow(label: String, text: String, labelColor: Int, top: Int): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = marginParams(top = top)
+        }
+        row.addView(textView(label, 12f, labelColor, true).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(32), LinearLayout.LayoutParams.WRAP_CONTENT)
+        })
+        row.addView(textView(text, 12f, Palette.TEXT).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        return row
+    }
+
+    /** 홈 탭: 카오스 길 선택(동선) 4줄 요약. */
+    private fun buildChaosRouteCard(): LinearLayout {
+        val card = sectionCard("카오스 길 선택 (동선 가이드)", "길 색깔만 알면 순서가 쉬워.")
+        card.tag = "home_chaos_route_card"
+        card.addView(guideLabeledRow("순서", ChaosGuide.ROUTE_ORDER, Palette.TEAL, top = 10))
+        card.addView(
+            guideLabeledRow(
+                "1층",
+                "외곽 — 여유 있으면 엘리트로 장비·크레딧을 챙기고, 상점에서 안 쓰는 기본 카드를 지워 덱을 줄여.",
+                Palette.GOLD, top = 6
+            )
+        )
+        card.addView(
+            guideLabeledRow(
+                "2층",
+                "중심부 — 물음표(사건) 위주로 복제·신 번뜩임을 노려. 고난도 중심부 엘리트는 피해.",
+                Palette.GOLD, top = 6
+            )
+        )
+        card.addView(
+            guideLabeledRow(
+                "팁",
+                "한 판에 1명 집중 육성 · 전투 끝나기 전 여유 있으면 회복으로 스트레스 낮추기 · 끝나고 붕괴가 뜨면 '기억 소거' 대신 '심리 상담' 선택.",
+                Palette.ACCENT, top = 6
+            )
+        )
+        return card
     }
 
     private fun onOverlayToggle() {
@@ -454,6 +654,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun checklistTargets(): Set<String> = (checklist.favorites + checklist.targets).toSet()
 
+    private fun decodeScreenshot(uri: Uri): android.graphics.Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2400) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+    }
+
     private fun analyzeScreenshot(uri: Uri) {
         manualLoading = true
         manualError = null
@@ -466,18 +676,21 @@ class MainActivity : AppCompatActivity() {
                 val d = repository.load().data
                 val store = ChecklistStore(applicationContext)
                 val cl = store.load(d.allCombatants.toSet(), d.cardInfo.keys.toSet())
-                val raw = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                val raw = decodeScreenshot(uri)
                     ?: throw IllegalStateException("이미지를 열지 못했어")
                 bitmap = raw
                 val scaled = MlKitOcr.downscaleForOcr(raw)
-                val outcome = Analyzer.analyze(
-                    scaled.width, scaled.height,
-                    { region -> MlKitOcr.cropAndRecognize(scaled, region) },
-                    data = d,
-                    owned = emptySet(),
-                    targets = (cl.favorites + cl.targets).toSet()
-                )
-                if (scaled !== raw) scaled.recycle()
+                val outcome = try {
+                    Analyzer.analyze(
+                        scaled.width, scaled.height,
+                        { region -> MlKitOcr.cropAndRecognize(scaled, region) },
+                        data = d,
+                        owned = emptySet(),
+                        targets = (cl.favorites + cl.targets).toSet()
+                    )
+                } finally {
+                    if (scaled !== raw) scaled.recycle()
+                }
                 mainHandler.post {
                     manualLoading = false
                     manualResult = outcome.result
@@ -828,6 +1041,7 @@ class MainActivity : AppCompatActivity() {
         scroll.addView(col)
 
         val presetCard = sectionCard("파티 프리셋", "누르면 즐겨찾기 전투원이 그 파티로 바뀌어. (목표 카드는 그대로)")
+        presetCard.tag = "check_preset_card"
         for (p in d.partyPresets) {
             val btn = pillButton(p.name, Palette.SURFACE2, Palette.TEXT, Palette.BORDER) {
                 checklist = checklist.copy(favorites = ChecklistRules.normalize(p.members, emptyList(), d.allCombatants.toSet(), null).favorites)
@@ -848,8 +1062,9 @@ class MainActivity : AppCompatActivity() {
         // 즐겨찾기 전투원
         val favCard = sectionCard(
             "즐겨찾기 전투원",
-            "즐겨찾기 ${checklist.favorites.size}명 · 인식 결과에 '체크리스트 즐겨찾기 전투원' 표시가 붙어. 점수는 바뀌지 않아."
+            "즐겨찾기 ${checklist.favorites.size}명 · 내 파티를 골라 두면 인식 결과에 표시돼."
         )
+        favCard.tag = "check_fav_card"
         favCard.layoutParams = marginParams(top = 12)
         val favFlow = ChipFlow(this)
         for (name in d.allCombatants) {
@@ -867,8 +1082,9 @@ class MainActivity : AppCompatActivity() {
         // 목표 카드
         val cardCard = sectionCard(
             "목표 카드",
-            "목표 ${checklist.targets.size}장 · 인식 결과에 '체크리스트 목표 카드' 표시가 붙어."
+            "목표 ${checklist.targets.size}장 · 목표 카드를 골라 두면 인식 결과에 표시돼."
         )
+        cardCard.tag = "check_target_card"
         cardCard.layoutParams = marginParams(top = 12)
         val edit = EditText(this).apply {
             hint = "카드 이름 · 전투원 검색"
@@ -952,7 +1168,7 @@ class MainActivity : AppCompatActivity() {
     private fun buildComboCard(d: GameData): View {
         val favSet = checklist.favorites.toSet()
         val rec = Logic.recommend(checklist.favorites, d)
-        val card = sectionCard("조합 현황 (즐겨찾기 기준)", "즐겨찾기 전투원을 보유로 보고 완성·부족을 계산했어.")
+        val card = sectionCard("조합 현황 (즐겨찾기 기준)", "즐겨찾기로 고른 전투원 기준으로 조합 완성도를 계산했어.")
         card.layoutParams = marginParams(top = 12)
         val rolesText = if (rec.missingRoles.isEmpty()) "딜러·탱커·서포터 모두 있어"
         else "부족한 역할: " + rec.missingRoles.joinToString(", ")
@@ -1023,7 +1239,7 @@ class MainActivity : AppCompatActivity() {
         )
         dataCard.addView(
             textView(
-                "PC(카제나 헬퍼)와 같은 game_data.json 한 파일을 써. 원격 데이터는 sync_manifest.json 의 크기·SHA-256과 스키마 검사를 통과해야 반영돼. 실패하면 번들 데이터를 그대로 써.",
+                "PC 헬퍼와 같은 데이터를 써. 새 데이터는 인터넷에서 받아 검사를 통과하면 반영되고, 실패하면 앱에 들어 있는 데이터를 그대로 써.",
                 11f, Palette.MUTED
             ).apply { layoutParams = marginParams(top = 4) }
         )
@@ -1172,7 +1388,14 @@ class MainActivity : AppCompatActivity() {
         syncOk = true
         refresh()
         io.execute {
-            val outcome = repository.sync()
+            val outcome = try {
+                repository.sync()
+            } catch (e: Exception) {
+                DataRepository.SyncOutcome(
+                    "error",
+                    "원격 데이터 확인 실패 — 번들 데이터를 그대로 써. (${e.javaClass.simpleName})"
+                )
+            }
             mainHandler.post {
                 syncRunning = false
                 syncOk = outcome.status == "updated"

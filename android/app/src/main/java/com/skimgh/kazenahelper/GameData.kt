@@ -261,7 +261,7 @@ class GameData(payload: JSONObject) {
     companion object {
         fun strOrNull(o: JSONObject, key: String): String? {
             if (!o.has(key) || o.isNull(key)) return null
-            return o.optString(key, null)
+            return o.optString(key, "")
         }
 
         fun nonEmptyOrNull(o: JSONObject, key: String): String? {
