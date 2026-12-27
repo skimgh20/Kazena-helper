@@ -14,7 +14,7 @@ PC(`카제나 헬퍼 v0.4.0`)와 **같은 `game_data.json` 한 파일**을 쓰�
 | 언어 | Kotlin 1.9.24 · AGP 8.5.2 · Gradle 8.7 · JDK 17 |
 | OCR | Google ML Kit 한국어 번들 모델(`com.google.mlkit:text-recognition-korean:16.0.1`) — 온디바이스·오프라인 |
 | 서명 | debug 키(CN=Android Debug, 인증서 SHA-256 `c10db2e5…0a48`) — 개인 설치용. 릴리스 키로 바꾸면 삭제 후 재설치가 필요해(체크리스트 소실) 공유·배포 결정 때 전환 |
-| APK | v1.0.2 APK는 아직 빌드 전이다. 이전 v1.0.1 APK는 49,658,497 bytes (debug 서명), SHA-256 `274d60e4d74675788acd8b643e4db75d5e45479b673586abaae8cd4b1a7fb662` |
+| APK | `kazena-helper-mobile-v1.0.2.apk` — **49,659,710 bytes** (debug 서명), SHA-256 `473f8f408bacb6b653e535e39b2e4cd6d426af926404b0c5ae347e80febb4241` · 이전 v1.0.1은 49,658,497 bytes, SHA-256 `274d60e4d74675788acd8b643e4db75d5e45479b673586abaae8cd4b1a7fb662` |
 
 ## 기능
 
@@ -166,7 +166,7 @@ cd android
 # 결과 APK: app/build/outputs/apk/debug/app-debug.apk
 ```
 
-### 테스트 111개 (v1.0.2 기준, 아래 검증 결과는 v1.0.1 시점)
+### 테스트 111개 (v1.0.2 기준)
 
 | 테스트 | 개수 | 내용 |
 | --- | --- | --- |
@@ -178,20 +178,23 @@ cd android
 | `AuditFixesTest` | 17 | 리다이렉트 호스트 재검사, 기준일 단조성(다운그레이드·먼 미래 거절·미래 캐시 무시/덮어쓰기), CRLF 동기화, 캐시 크기 상한, 검증기 개수·길이 상한, OCR 축소 치수, 프레임 신선도, 방향 보정·버블 범위, prefs 타입 방어, 백업 제외, 홈 문구 정직성, 수동 입력 보존, 자동 동기화 토글 |
 | `TabBarLayoutTest` | 4 | 320·360·412dp에서 4탭 동일 폭(차이 ≤1px), 표시선·라벨·탭 칸 중심 차이 ≤1px, 좌우 여백 ≥8dp, 탭 48dp 터치, 한 줄·말줄임 0·글자 넘침 0, 라벨/탭 겹침 0, 활성 탭 하나만 민트 표시선, 탭 라벨·v1.0.2 배지, 시스템 바·IME 인셋으로 탭바가 내비게이션 바 위에 위치, 홈/체크 가이드 카드 360dp 넘침 0·이모지 0 |
 
-## 검증 결과 (2026-12-27, v1.0.1)
-
-> v1.0.2는 점검 수정본으로, 아직 빌드·단위 테스트 실행·실기기 확인을 하지 않았다.
-> 아래 수치는 전부 v1.0.1 시점 기록이다.
+## 검증 결과 (2026-12-27, v1.0.2)
 
 - `./gradlew --no-daemon lintDebug` → **BUILD SUCCESSFUL**, **0 errors, 4 warnings**(모두 새 라이브러리 버전 안내 `GradleDependency` — 오프라인 캐시 유지로 그대로 둠)
-- `./gradlew --no-daemon testDebugUnitTest` → **BUILD SUCCESSFUL**, 단위 테스트 **94개 전부 통과**(실패 0 · 오류 0 · 건너뜀 0)
-- `./gradlew --no-daemon assembleDebug` → **BUILD SUCCESSFUL**
-- `aapt dump badging`: `package: name='com.skimgh.kazenahelper' versionCode='2' versionName='1.0.1'`, `sdkVersion:'26'`, `targetSdkVersion:'34'`, `application-label:'카제나 헬퍼 모바일'`
+- `./gradlew --no-daemon testDebugUnitTest` → **BUILD SUCCESSFUL**, 단위 테스트 **111개 전부 통과**(실패 0 · 오류 0 · 건너뜀 0)
+  - `AuditFixesTest` 17 · `ChaosGuideTest` 11 · `ChecklistRepositoryTest` 15 · `GameDataTest` 23 · `LogicScheduleTest` 25 · `MainActivityTest` 16 · `TabBarLayoutTest` 4
+- `./gradlew --no-daemon clean assembleDebug` → **BUILD SUCCESSFUL**
+- 빌드 환경 첫 컴파일에서 `syncWith { … }` 트레일링 람다가 새 두 번째 인자(`today: LocalDate`)로 바인딩돼 컴파일 오류가 나 `syncWith(fetch = { … })` 이름 인자로 고쳤다(`DataRepository.sync()`, `ChecklistRepositoryTest`). 동작 변화 없음. `OverlayService`의 중첩 `post` 라벨 모호 경고도 정리
+- `aapt dump badging`: `package: name='com.skimgh.kazenahelper' versionCode='3' versionName='1.0.2'`, `sdkVersion:'26'`, `targetSdkVersion:'34'`, `application-label:'카제나 헬퍼 모바일'`
   - 권한: `INTERNET` · `ACCESS_NETWORK_STATE` · `SYSTEM_ALERT_WINDOW` · `FOREGROUND_SERVICE` · `FOREGROUND_SERVICE_MEDIA_PROJECTION` · `POST_NOTIFICATIONS` (+ androidx 내부 `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`)
-- `aapt dump xmltree`: `OverlayService` `exported=false` · `foregroundServiceType=0x20`(mediaProjection)
-- `apksigner verify --print-certs`: v2 서명 검증 통과, CN=Android Debug, 인증서 SHA-256 `c10db2e5dfdd1b43fce7249e69eee24c0af7c0a6a17ecbe72c1f5e0075e80a48`
+- `aapt dump xmltree`: `allowBackup=false` · `fullBackupContent`·`dataExtractionRules` 지정 · `OverlayService` `exported=false` · `foregroundServiceType=0x20`(mediaProjection)
+- `apksigner verify --print-certs`: v2 서명 검증 통과, CN=Android Debug, 인증서 SHA-256 `c10db2e5dfdd1b43fce7249e69eee24c0af7c0a6a17ecbe72c1f5e0075e80a48` — v1.0.1·v1.0.0 APK와 동일(기존 앱 위에 덮어쓰기 설치 가능)
 - APK 안 `assets/game_data.json` 24,030 bytes · SHA-256 `e4e667c8137d74c70092be47d9c528fc3e76f5a771ba2cea68f65acf8a3ac62a` — PC 원본·매니페스트와 일치
 - APK 안 ML Kit 한국어 번들 모델 확인: `assets/mlkit-google-ocr-models/gocr/gocr_models/line_recognition_legacy_mobile/Kore_ctc/…`, `lib/*/libmlkit_google_ocr_pipeline.so` (arm64-v8a · armeabi-v7a · x86 · x86_64)
-- APK 크기 49,658,497 bytes · SHA-256 `274d60e4d74675788acd8b643e4db75d5e45479b673586abaae8cd4b1a7fb662`
+- APK 크기 49,659,710 bytes · SHA-256 `473f8f408bacb6b653e535e39b2e4cd6d426af926404b0c5ae347e80febb4241`
 - APK 안 문자열(assets·res·dex)에 개인정보 금지 문자열(실명·연락처·AI 이름 등) 0건
-- PC 회귀 확인: `python3 scripts/validate_data.py` 검증 통과, `python3 -m unittest discover -s tests` **152개 OK**(건너뜀 1 — 디스플레이 없는 환경의 UI 테스트)
+- PC 회귀 확인: `python3 scripts/validate_data.py` 검증 통과, `python3 -m unittest discover -s tests` **185개 OK**(건너뜀 1 — 디스플레이 없는 환경의 UI 테스트)
+
+### 이전 기록 (v1.0.1, 2026-12-27)
+
+- `testDebugUnitTest` 94개 전부 통과 · `lintDebug` 0 errors, 4 warnings · APK 49,658,497 bytes · SHA-256 `274d60e4d74675788acd8b643e4db75d5e45479b673586abaae8cd4b1a7fb662`

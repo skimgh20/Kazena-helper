@@ -500,10 +500,10 @@ class OverlayService : Service() {
             }
             // 2) 메인에서 배지·공략·버블을 숨긴 뒤 무장한다. 숨김 자체가 새 합성을
             //    일으키므로, 그 뒤 도착하는 프레임은 오버레이 없는 최신 화면이다.
-            mainHandler.post {
+            mainHandler.post armCapture@ {
                 if (generation != captureGeneration || shuttingDown || !running) {
                     failCapture(generation, "화면 캡처가 중지됐어. 오버레이를 다시 시작해줘.")
-                    return@post
+                    return@armCapture
                 }
                 removeResult()
                 removeGuide()

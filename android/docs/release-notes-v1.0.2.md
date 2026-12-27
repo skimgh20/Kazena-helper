@@ -1,8 +1,7 @@
 # 카제나 헬퍼 모바일 v1.0.2 (Android)
 
 2026-12-27 읽기 전용 점검의 안드로이드 중간 A1~A7과 낮음 항목 수정본.
-**아직 빌드·단위 테스트 실행·실기기 확인 전이다** (수정 환경에 Java/Gradle/Android SDK 없음).
-APK를 만들기 전에 `./gradlew --no-daemon testDebugUnitTest assembleDebug` 실행이 필요하다.
+빌드·단위 테스트·lint 통과, debug 서명 APK 생성 완료. 실기기 확인 항목은 아래 참조.
 
 - 버전: `versionCode 3` · `versionName 1.0.2` · 패키지 `com.skimgh.kazenahelper`
 - 서명: 기존 debug 키 유지. 릴리스 키로 바꾸면 삭제 후 재설치가 필요해 체크리스트가
@@ -46,6 +45,18 @@ APK를 만들기 전에 `./gradlew --no-daemon testDebugUnitTest assembleDebug` 
 - 데이터 로드 메인 스레드 유지: 번들+캐시 합쳐 수십 KB이고 캐시에 2MB 상한을 걸었다.
   비동기 전환은 첫 화면 동기 표시·테스트 구조를 흔들어 이득보다 위험이 크다.
 - ML Kit 인식 타임아웃(영역당 12초) 유지: 줄이면 느린 기기에서 오인식 실패가 늘 수 있다.
+
+## 빌드·검증 (2026-12-27)
+
+- `./gradlew --no-daemon testDebugUnitTest` → **111개 전부 통과**(실패 0 · 오류 0 · 건너뜀 0, `AuditFixesTest` 17 포함)
+- `./gradlew --no-daemon lintDebug` → **0 errors, 4 warnings**(모두 `GradleDependency` 새 버전 안내)
+- `./gradlew --no-daemon clean assembleDebug` → 성공
+- APK: `kazena-helper-mobile-v1.0.2.apk` — **49,659,710 bytes**, SHA-256 `473f8f408bacb6b653e535e39b2e4cd6d426af926404b0c5ae347e80febb4241`
+  - `versionCode 3` · `versionName 1.0.2` · `minSdk 26` · `targetSdk 34` · label `카제나 헬퍼 모바일`
+  - v2 서명 검증 통과, 인증서 SHA-256 `c10db2e5dfdd1b43fce7249e69eee24c0af7c0a6a17ecbe72c1f5e0075e80a48` — v1.0.1과 동일(덮어쓰기 설치 가능)
+  - 번들 `assets/game_data.json` 24,030 bytes · SHA-256 `e4e667c8137d74c70092be47d9c528fc3e76f5a771ba2cea68f65acf8a3ac62a` — PC 원본과 일치
+  - `allowBackup=false`, `fullBackupContent`·`dataExtractionRules` 지정 확인
+- 빌드 환경 첫 컴파일에서 드러난 오류 수정: `syncWith`에 `today` 기본 인자가 추가되면서 `syncWith { … }` 트레일링 람다가 `today`로 바인딩돼 컴파일 실패 → `syncWith(fetch = { … })`로 이름 인자 지정(`DataRepository.sync()`, `ChecklistRepositoryTest`). 동작 변화 없음. `OverlayService`의 중첩 `post` 라벨 모호 경고도 정리
 
 ## 실기기 확인 필요
 

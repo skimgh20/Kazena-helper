@@ -203,7 +203,7 @@ class ChecklistRepositoryTest {
 
     @Test
     fun syncOfflineFallsBackWithoutException() {
-        val result = repository.syncWith { _, _ -> throw IOException("offline") }
+        val result = repository.syncWith(fetch = { _, _ -> throw IOException("offline") })
         assertEquals("error", result.status)
         assertTrue(result.message.contains("번들 데이터"))
         // 오프라인이어도 번들 데이터로 정상 동작

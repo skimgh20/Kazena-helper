@@ -206,7 +206,7 @@ class DataRepository(private val context: Context) {
         return Loaded(bundled, false)
     }
 
-    fun sync(): SyncOutcome = syncWith { url, maxBytes -> httpGet(url, maxBytes) }
+    fun sync(): SyncOutcome = syncWith(fetch = { url, maxBytes -> httpGet(url, maxBytes) })
 
     /** 테스트에서 가짜 fetch를 넣을 수 있게 분리한 동기화 본체. 예외를 던지지 않는다. */
     fun syncWith(
