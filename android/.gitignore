@@ -16,3 +16,5 @@ captures/
 
 # 도구 캐시
 .kotlin/
+.test-home/
+.test-tmp/

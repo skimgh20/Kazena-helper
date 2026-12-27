@@ -50,4 +50,14 @@ object MlKitOcr {
         val h = maxOf(1, (source.height * ratio).toInt())
         return Bitmap.createScaledBitmap(source, maxWidth, h, true)
     }
+
+    /**
+     * 오버레이 캡처용: 긴 변이 상한을 넘으면 비율 유지 축소본을 돌려준다(원본은 호출자가 recycle).
+     * 상한 이하면 원본 그대로. OutOfMemoryError는 호출자가 잡는다.
+     */
+    fun downscaleToMaxDimension(source: Bitmap, maxDimension: Int = SlotOcr.MAX_OCR_DIMENSION): Bitmap {
+        val (w, h) = SlotOcr.scaledDimensions(source.width, source.height, maxDimension)
+        if (w == source.width && h == source.height) return source
+        return Bitmap.createScaledBitmap(source, w, h, true)
+    }
 }

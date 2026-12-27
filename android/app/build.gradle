@@ -3,6 +3,12 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
+// 단위 테스트용 임시 폴더(프로젝트 상대경로 — 머신 절대경로 하드코딩 금지)
+def testHomeDir = new File(rootDir, '.test-home')
+def testTmpDir = new File(rootDir, '.test-tmp')
+testHomeDir.mkdirs()
+testTmpDir.mkdirs()
+
 android {
     namespace 'com.skimgh.kazenahelper'
     compileSdk 34
@@ -11,17 +17,23 @@ android {
         applicationId "com.skimgh.kazenahelper"
         minSdk 26
         targetSdk 34
-        versionCode 2
-        versionName "1.0.1"
+        versionCode 3
+        versionName "1.0.2"
     }
 
     buildTypes {
         debug {
             minifyEnabled false
+            debuggable true
+            // 개인 설치용이라 debug 키 서명을 유지한다. 릴리스 키로 바꾸면 서명이 달라져
+            // 기존 앱을 삭제 후 재설치해야 하고 체크리스트가 날아가므로, 공유·배포를
+            // 결정할 때 한 번에 전환한다.
         }
         release {
             minifyEnabled false
+            debuggable false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            // signingConfig 없음: assembleRelease는 미서명 APK가 나온다(배포용 아님).
         }
     }
 
@@ -42,8 +54,8 @@ android {
         unitTests {
             includeAndroidResources = true
             all {
-                systemProperty 'user.home', '/workspace/toolchain/home'
-                systemProperty 'java.io.tmpdir', '/workspace/toolchain/tmp'
+                systemProperty 'user.home', testHomeDir.absolutePath
+                systemProperty 'java.io.tmpdir', testTmpDir.absolutePath
                 forkEvery = 2
                 maxHeapSize = "1536m"
             }

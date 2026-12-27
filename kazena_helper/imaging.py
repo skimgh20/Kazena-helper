@@ -9,6 +9,9 @@ import zlib
 
 # 깨진/악의적인 파일이 거대한 크기를 선언해 메모리를 터뜨리지 않게 막는다.
 MAX_PIXELS = 40_000_000  # 4천만 픽셀 (예: 8000x5000)
+# 파일 읽기 상한. 캡처 PNG/BMP는 보통 수 MB라 64MiB면 충분하고,
+# 거대한 파일을 통째로 메모리에 올리는 일을 막는다.
+MAX_IMAGE_FILE_BYTES = 64 * 1024 * 1024
 
 
 def _check_size(width, height):
@@ -228,21 +231,49 @@ def decode_png(data):
 
 
 def decode_ppm(data):
-    """PPM/PGM(P6/P5, maxval 255) 디코드."""
-    parts = data.split(None, 4)
-    if len(parts) < 4 or parts[0] not in (b"P6", b"P5"):
+    """PPM/PGM(P6/P5, maxval 255) 디코드.
+
+    헤더 토큰 사이 주석(#...)을 허용하고, maxval 뒤 공백 1바이트
+    (CRLF는 한 묶음) 다음부터 픽셀로 본다. 첫 픽셀이 공백 바이트여도
+    split으로 먹히지 않게 직접 스캔한다.
+    """
+    pos = 0
+    tokens = []
+    while len(tokens) < 4:
+        # 토큰 앞 공백·주석 건너뛰기
+        while pos < len(data):
+            byte = data[pos:pos + 1]
+            if byte in b" \t\r\n\x0b\x0c":
+                pos += 1
+            elif byte == b"#":
+                while pos < len(data) and data[pos:pos + 1] not in b"\r\n":
+                    pos += 1
+            else:
+                break
+        start = pos
+        while pos < len(data) and data[pos:pos + 1] not in b" \t\r\n\x0b\x0c#":
+            pos += 1
+        if start == pos:
+            raise ImageError("PPM 파일이 아니야.")
+        tokens.append(data[start:pos])
+    if tokens[0] not in (b"P6", b"P5"):
         raise ImageError("PPM 파일이 아니야.")
     try:
-        width, height, maxval = int(parts[1]), int(parts[2]), int(parts[3])
+        width, height, maxval = int(tokens[1]), int(tokens[2]), int(tokens[3])
     except ValueError:
         raise ImageError("PPM 헤더가 잘못됐어.")
     if maxval != 255:
         raise ImageError("지원하지 않는 PPM 형식이야.")
     _check_size(width, height)
-    # 헤더 뒤 공백 1바이트 다음부터 픽셀
-    header_len = len(data) - len(parts[4]) if len(parts) == 5 else len(data)
-    pixels = data[header_len:]
-    if parts[0] == b"P6":
+    # maxval 뒤 구분 공백은 정확히 1바이트(CRLF면 2바이트 한 묶음)만 소비한다.
+    if data[pos:pos + 2] == b"\r\n":
+        pos += 2
+    elif pos < len(data) and data[pos:pos + 1] in b" \t\r\n\x0b\x0c":
+        pos += 1
+    else:
+        raise ImageError("PPM 헤더가 잘못됐어.")
+    pixels = data[pos:]
+    if tokens[0] == b"P6":
         if len(pixels) < width * height * 3:
             raise ImageError("PPM 픽셀 데이터가 모자라.")
         return PixelImage(width, height, pixels[:width * height * 3])
@@ -257,7 +288,10 @@ def decode_ppm(data):
 def load_image_file(path):
     """확장자/시그니처로 PNG·BMP·PPM 파일을 읽는다."""
     with open(path, "rb") as f:
-        data = f.read()
+        data = f.read(MAX_IMAGE_FILE_BYTES + 1)
+    if len(data) > MAX_IMAGE_FILE_BYTES:
+        raise ImageError(
+            f"이미지 파일이 너무 커 ({MAX_IMAGE_FILE_BYTES // (1024 * 1024)}MB 상한).")
     if data[:8] == b"\x89PNG\r\n\x1a\n":
         return decode_png(data)
     if data[:2] == b"BM":

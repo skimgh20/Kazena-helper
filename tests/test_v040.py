@@ -16,7 +16,7 @@ import sys
 import tempfile
 import types
 import unittest
-from datetime import datetime
+from datetime import date, datetime
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -379,7 +379,8 @@ class OcrSplitFallbackTest(unittest.TestCase):
         with mock.patch.object(ocr, "ocr_image", fake):
             text, engine, used = ocr.ocr_with_split(
                 self._image(), True, probe=lambda t: False)
-        self.assertFalse(used)
+        # 전체 재시도 결과를 분할 결과와 합친다(중복 줄은 한 번만).
+        self.assertTrue(used)
         self.assertEqual(calls, [2, 2, 2, 6])
         self.assertEqual(text, "알 수 없는 글자")
 
@@ -397,7 +398,7 @@ class OcrSplitFallbackTest(unittest.TestCase):
                 self._image(), True, probe=lambda t: True)
         self.assertFalse(used)
         self.assertEqual(text, "베로니카")
-        self.assertEqual(calls, [2, 6])
+        self.assertEqual(calls, [2, 2, 2, 6])
 
     def test_split_disabled_reads_full_image_only(self):
         calls = []
@@ -453,10 +454,10 @@ class DDayTest(unittest.TestCase):
         self.assertEqual(
             schedule.event_status(future["start"], future["end"], self.at(2026, 12, 27))["phase"],
             "upcoming")
-        # 종료일 없는 진행 중 일정
+        # 종료일 미정 일정은 진행 중이라고 단정하지 않는다
         self.assertEqual(
             schedule.event_status(future["start"], future["end"], self.at(2027, 2, 1))["label"],
-            "진행 중")
+            "종료일 미정")
 
     def test_drop_event_ends_today(self):
         event = data.EVENTS[0]
@@ -664,8 +665,12 @@ class RemoteDataTest(unittest.TestCase):
                 remote_data.MANIFEST_URL: self._manifest(body),
                 remote_data.DATA_URL: body,
             })
-            self.assertEqual(remote_data.sync(opener=opener, cache_path=cache)["status"], "updated")
-            loaded = data.load_game_data(cache_path=cache)
+            self.assertEqual(remote_data.sync(
+                opener=opener, cache_path=cache,
+                today=date(2026, 12, 28))["status"], "updated")
+            loaded = data.load_game_data(
+                cache_path=cache, remote_sync_enabled=True,
+                today=date(2026, 12, 28))
             self.assertEqual(loaded["data_date"], "2026-12-28")
 
 

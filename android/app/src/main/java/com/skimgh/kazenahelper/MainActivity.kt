@@ -38,13 +38,17 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import java.time.LocalDate
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 class MainActivity : AppCompatActivity() {
 
     companion object {
         /** 앱 시작 시 백그라운드 자동 동기화(하루 1회). 단위 테스트에서는 끈다. */
         var autoSyncEnabled: Boolean = true
-        const val VERSION_FALLBACK = "1.0.1"
+        const val VERSION_FALLBACK = "1.0.2"
+        const val PREFS_AUTO_SYNC = "kazena_auto_sync"
+        const val KEY_AUTO_SYNC_ENABLED = "enabled"
+        const val KEY_AUTO_SYNC_LAST_DAY = "last_day"
     }
 
     private lateinit var repository: DataRepository
@@ -68,7 +72,8 @@ class MainActivity : AppCompatActivity() {
     private var expandedCombatant: String? = null
     private var cardSearch = ""
 
-    // 수동 판정(홈 탭)
+    // 수동 판정(홈 탭) — 입력 글자는 onResume 재구성에도 남게 상태로 들고 있는다.
+    private var manualInputText = ""
     private var manualResult: Matching.RankResult? = null
     private var manualOcrText: String? = null
     private var manualError: String? = null
@@ -84,6 +89,15 @@ class MainActivity : AppCompatActivity() {
 
     private val io = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    /** onDestroy의 shutdownNow 뒤에 execute가 불려도 크래시하지 않게 감싼다. */
+    private fun ioExecute(onRejected: () -> Unit = {}, task: () -> Unit) {
+        try {
+            io.execute { task() }
+        } catch (e: RejectedExecutionException) {
+            onRejected()
+        }
+    }
 
     private val projectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -370,7 +384,7 @@ class MainActivity : AppCompatActivity() {
         overlay.addView(space(10))
         overlay.addView(
             textView(
-                "버블을 누를 때만 화면을 읽어. 게임 조작은 하지 않고, 인터넷 없이 폰 안에서만 동작해.",
+                "버블을 누를 때만 화면을 읽고, 캡처·인식 결과는 폰 밖으로 보내지 않아. 게임 데이터는 하루 한 번 자동으로 확인할 수 있고 일정 탭에서 끌 수 있어.",
                 11f, Palette.MUTED
             )
         )
@@ -387,6 +401,9 @@ class MainActivity : AppCompatActivity() {
         manual.layoutParams = marginParams(top = 12)
         val edit = EditText(this).apply {
             hint = "예: 베로니카 휴고 메이린"
+            setText(manualInputText)
+            setSelection(text.length)
+            addTextChangedListener(afterTextChanged { s -> manualInputText = s.toString() })
             setTextColor(Palette.TEXT)
             setHintTextColor(Palette.MUTED)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
@@ -670,7 +687,11 @@ class MainActivity : AppCompatActivity() {
         manualResult = null
         manualOcrText = null
         renderManualResult()
-        io.execute {
+        ioExecute(onRejected = {
+            manualLoading = false
+            manualError = "앱이 종료 중이라 인식하지 않았어."
+            renderManualResult()
+        }) {
             var bitmap: android.graphics.Bitmap? = null
             try {
                 val d = repository.load().data
@@ -702,6 +723,12 @@ class MainActivity : AppCompatActivity() {
                 mainHandler.post {
                     manualLoading = false
                     manualError = "스크린샷 인식 실패: ${e.message ?: e.javaClass.simpleName}"
+                    renderManualResult()
+                }
+            } catch (e: OutOfMemoryError) {
+                mainHandler.post {
+                    manualLoading = false
+                    manualError = "스크린샷이 너무 커서 인식하지 못했어."
                     renderManualResult()
                 }
             } finally {
@@ -1250,6 +1277,23 @@ class MainActivity : AppCompatActivity() {
         syncBtn.tag = "btn_sync"
         syncBtn.layoutParams = marginParams(top = 10)
         dataCard.addView(syncBtn)
+        val autoSyncOn = isAutoSyncUserEnabled()
+        val autoSyncBtn = pillButton(
+            if (autoSyncOn) "자동 동기화 켜짐 (하루 1회)" else "자동 동기화 꺼짐",
+            Palette.SURFACE2, Palette.TEXT, Palette.BORDER, 13f
+        ) {
+            setAutoSyncUserEnabled(!isAutoSyncUserEnabled())
+            refresh()
+        }
+        autoSyncBtn.tag = "btn_auto_sync_toggle"
+        autoSyncBtn.layoutParams = marginParams(top = 8)
+        dataCard.addView(autoSyncBtn)
+        dataCard.addView(
+            textView(
+                "자동 동기화를 끄면 인터넷 확인 없이 앱 내장 데이터만 써. 위 버튼으로 수동 동기화는 언제든 가능해.",
+                11f, Palette.MUTED
+            ).apply { layoutParams = marginParams(top = 4) }
+        )
         syncMessage?.let { msg ->
             dataCard.addView(textView(msg, 12f, if (syncOk) Palette.TEAL else Palette.GOLD).apply {
                 layoutParams = marginParams(top = 8)
@@ -1387,7 +1431,12 @@ class MainActivity : AppCompatActivity() {
         syncMessage = "원격 데이터 확인 중…"
         syncOk = true
         refresh()
-        io.execute {
+        ioExecute(onRejected = {
+            syncRunning = false
+            syncOk = false
+            syncMessage = "앱이 종료 중이라 동기화하지 않았어."
+            refresh()
+        }) {
             val outcome = try {
                 repository.sync()
             } catch (e: Exception) {
@@ -1412,28 +1461,55 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun isAutoSyncUserEnabled(): Boolean = try {
+        getSharedPreferences(PREFS_AUTO_SYNC, MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_SYNC_ENABLED, true)
+    } catch (e: Exception) {
+        true
+    }
+
+    private fun setAutoSyncUserEnabled(enabled: Boolean) {
+        try {
+            getSharedPreferences(PREFS_AUTO_SYNC, MODE_PRIVATE)
+                .edit().putBoolean(KEY_AUTO_SYNC_ENABLED, enabled).apply()
+        } catch (e: Exception) {
+            // 저장 실패 시 다음 실행에 기본값(켜짐)으로 돌아간다.
+        }
+    }
+
     private fun autoSyncIfNeeded() {
-        if (!autoSyncEnabled) return
-        val prefs = getSharedPreferences("kazena_auto_sync", MODE_PRIVATE)
+        if (!autoSyncEnabled || !isAutoSyncUserEnabled()) return
+        val prefs = getSharedPreferences(PREFS_AUTO_SYNC, MODE_PRIVATE)
         val today = LocalDate.now(Schedule.KST).toString()
-        if (prefs.getString("last_day", null) == today) return
-        io.execute {
+        val lastDay = try {
+            prefs.getString(KEY_AUTO_SYNC_LAST_DAY, null)
+        } catch (e: Exception) {
+            null
+        }
+        if (lastDay == today) return
+        ioExecute {
             val outcome = try {
                 repository.sync()
             } catch (e: Exception) {
                 null
             }
-            prefs.edit().putString("last_day", today).apply()
-            if (outcome != null && outcome.status == "updated" && outcome.data != null) {
-                mainHandler.post {
-                    data = outcome.data
-                    dataFromCache = true
-                    syncMessage = outcome.message
-                    syncOk = true
-                    data?.let { d ->
-                        checklist = checklistStore.load(d.allCombatants.toSet(), d.cardInfo.keys.toSet())
+            // 성공했을 때만 그날 완료로 표시한다. 실패하면 다음 실행 때 다시 시도한다.
+            if (outcome != null && outcome.status == "updated") {
+                try {
+                    prefs.edit().putString(KEY_AUTO_SYNC_LAST_DAY, today).apply()
+                } catch (e: Exception) {
+                }
+                if (outcome.data != null) {
+                    mainHandler.post {
+                        data = outcome.data
+                        dataFromCache = true
+                        syncMessage = outcome.message
+                        syncOk = true
+                        data?.let { d ->
+                            checklist = checklistStore.load(d.allCombatants.toSet(), d.cardInfo.keys.toSet())
+                        }
+                        refresh()
                     }
-                    refresh()
                 }
             }
         }

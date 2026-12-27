@@ -1,11 +1,17 @@
 """자동 업데이트 단위 테스트 — 네트워크 없이 가능한 범위 전부."""
 
+import hashlib
 import io
 import json
 import os
 import tempfile
 import unittest
 import urllib.error
+
+import os as _os
+import sys as _sys
+
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 
 from kazena_helper import updater
 
@@ -18,6 +24,7 @@ def payload(tag="v0.4.0", assets=None):
                 "https://github.com/skimgh20/Kazena-helper/releases/download/"
                 f"{tag}/Kazena-Helper.exe",
             "size": 12345,
+            "digest": "sha256:" + "0" * 64,
         }]
     return {"tag_name": tag, "assets": assets,
             "html_url": "https://github.com/skimgh20/Kazena-helper/releases/tag/" + tag}
@@ -109,18 +116,20 @@ class CheckTest(unittest.TestCase):
 
 
 class DownloadTest(unittest.TestCase):
-    def release(self, size):
+    def release(self, size, body=None):
+        digest = "sha256:" + hashlib.sha256(body).hexdigest() if body else \
+            "sha256:" + "0" * 64
         return updater.ReleaseInfo(
             tag="v0.4.0", version="0.4.0",
             asset_url="https://github.com/skimgh20/Kazena-helper/releases/"
                       "download/v0.4.0/Kazena-Helper.exe",
-            asset_size=size)
+            asset_size=size, asset_digest=digest)
 
     def test_download_ok(self):
         body = b"MZ" + b"x" * 100
         with tempfile.TemporaryDirectory() as folder:
             path = updater.download_update(
-                self.release(len(body)), folder,
+                self.release(len(body), body), folder,
                 opener=opener_returning(body), fallback_dir=folder)
             with open(path, "rb") as fh:
                 self.assertEqual(fh.read(), body)
@@ -139,7 +148,7 @@ class DownloadTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             with self.assertRaises(updater.UpdateError):
                 updater.download_update(
-                    self.release(len(body)), folder,
+                    self.release(len(body), body), folder,
                     opener=opener_returning(body), fallback_dir=folder)
             self.assertEqual(os.listdir(folder), [])
 
@@ -198,18 +207,26 @@ class ReplaceTest(unittest.TestCase):
 
 
 class CleanupTest(unittest.TestCase):
-    def test_cleanup_removes_copies_not_self_or_canonical(self):
+    def test_cleanup_keeps_copies_and_user_backups(self):
+        # 복사본·정식 이름·.old.exe 백업은 묻지 않고 지우지 않는다.
+        # 확실히 이 프로그램이 만든 임시 파일만 정리한다.
         with tempfile.TemporaryDirectory() as folder:
             current = os.path.join(folder, "Kazena-Helper (2).exe")
             canonical = os.path.join(folder, "Kazena-Helper.exe")
-            leftover = os.path.join(folder, "Kazena-Helper.exe.old.exe")
-            for path in (current, canonical, leftover):
+            user_backup = os.path.join(folder, "Kazena-Helper.exe.old.exe")
+            own_temp = os.path.join(
+                folder, "kazena-helper-old-" + "a" * 32 + ".exe")
+            own_tmp = os.path.join(
+                folder, "Kazena-Helper.exe.kazena-update-ab12cd.tmp")
+            for path in (current, canonical, user_backup, own_temp, own_tmp):
                 with open(path, "wb") as fh:
                     fh.write(b"MZ")
             updater.cleanup_leftovers(current)
             self.assertTrue(os.path.exists(current))
             self.assertTrue(os.path.exists(canonical))
-            self.assertFalse(os.path.exists(leftover))
+            self.assertTrue(os.path.exists(user_backup))
+            self.assertFalse(os.path.exists(own_temp))
+            self.assertFalse(os.path.exists(own_tmp))
 
 
 class ApplyGuardTest(unittest.TestCase):

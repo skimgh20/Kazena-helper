@@ -55,10 +55,17 @@ object ChecklistRules {
 class ChecklistStore(context: Context) {
     private val prefs = context.getSharedPreferences("kazena_checklist", Context.MODE_PRIVATE)
 
+    /** 저장값 타입이 어긋나 있으면(다른 버전·손상) ClassCastException 대신 빈 값으로 본다. */
+    private fun safeString(key: String): String? = try {
+        prefs.getString(key, null)
+    } catch (e: Exception) {
+        null
+    }
+
     fun load(validCombatants: Set<String>? = null, validCards: Set<String>? = null): ChecklistRules.Checklist {
         val raw = ChecklistRules.normalize(
-            ChecklistRules.parseStored(prefs.getString(KEY_FAVORITES, null)),
-            ChecklistRules.parseStored(prefs.getString(KEY_TARGETS, null)),
+            ChecklistRules.parseStored(safeString(KEY_FAVORITES)),
+            ChecklistRules.parseStored(safeString(KEY_TARGETS)),
             validCombatants,
             validCards
         )

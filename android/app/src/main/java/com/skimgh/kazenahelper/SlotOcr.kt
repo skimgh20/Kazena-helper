@@ -13,6 +13,24 @@ object SlotOcr {
         val height: Int get() = y1 - y0
     }
 
+    /** OCR용 캡처 비트맵 긴 변 상한. 전체 해상도를 그대로 들고 있지 않기 위한 값. */
+    const val MAX_OCR_DIMENSION = 2048
+
+    /**
+     * 긴 변이 [maxDimension] 을 넘으면 비율을 유지해 줄인 크기를, 아니면 원래 크기를 돌려준다.
+     * 비트맵 없이 테스트할 수 있게 치수 계산만 분리했다.
+     */
+    fun scaledDimensions(width: Int, height: Int, maxDimension: Int = MAX_OCR_DIMENSION): Pair<Int, Int> {
+        if (width <= 0 || height <= 0 || maxDimension <= 0) return Pair(maxOf(1, width), maxOf(1, height))
+        val longest = maxOf(width, height)
+        if (longest <= maxDimension) return Pair(width, height)
+        val ratio = maxDimension.toDouble() / longest.toDouble()
+        return Pair(
+            maxOf(1, (width * ratio).toInt()),
+            maxOf(1, (height * ratio).toInt())
+        )
+    }
+
     /** 선택지 화면을 왼쪽/가운데/오른쪽 3칸 영역으로 나눈다(너무 좁으면 이미지 전체 1개). */
     fun threeSlotRegions(width: Int, height: Int, overlap: Int = 0): List<Region> {
         if (width < 3 || height < 1) {

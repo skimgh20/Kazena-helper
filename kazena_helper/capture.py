@@ -46,6 +46,19 @@ def is_windows():
     return sys.platform.startswith("win")
 
 
+def is_scrcpy_path(path):
+    """지정한 파일이 scrcpy 실행 파일인지 이름으로 검증한다.
+
+    아무 exe나 --no-control 인자로 실행하지 않게, 파일명이
+    scrcpy.exe(또는 확장자 없는 scrcpy)인 실제 파일만 허용한다.
+    """
+    if not path or not isinstance(path, str):
+        return False
+    if os.path.basename(path.strip()).lower() not in ("scrcpy.exe", "scrcpy"):
+        return False
+    return os.path.isfile(path.strip())
+
+
 def _window_info(entry):
     """(hwnd, 제목[, 클래스, 너비, 높이[, 최소화]])를 dict로 정규화한다."""
     hwnd, title = entry[0], entry[1]

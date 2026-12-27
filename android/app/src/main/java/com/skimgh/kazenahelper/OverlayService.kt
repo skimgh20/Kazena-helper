@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -44,6 +45,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import kotlin.math.hypot
 import kotlin.math.min
 
@@ -52,7 +54,9 @@ import kotlin.math.min
  *
  * - 100% 읽기 전용: 화면을 캡처해 글자를 읽고 추천을 보여줄 뿐,
  *   게임 조작·터치 주입·접근성 서비스·메모리 읽기는 하지 않는다.
- * - 버블을 누를 때만 현재 프레임을 읽는다(평소에는 캡처 처리 없음).
+ * - 버블을 누를 때만 프레임을 읽는다. 누르면 결과 배지·공략 카드·버블을 먼저 숨기고
+ *   (자기 자신을 OCR하지 않게), 숨긴 뒤에 새로 도착한 프레임만 쓴다(오래된 큐 프레임 폐기).
+ *   오버레이 창에는 FLAG_SECURE도 걸어, 혹시 남은 프레임에도 글자가 찍히지 않게 한다.
  * - 3칸 분할(왼쪽/가운데/오른쪽) 인식 → 못 찾으면 전체 화면 재시도.
  */
 class OverlayService : Service() {
@@ -65,12 +69,41 @@ class OverlayService : Service() {
         const val CHANNEL_ID = "kazena_overlay"
         const val NOTIFICATION_ID = 1001
         const val BADGE_AUTO_DISMISS_MS = 15000L
+        const val GUIDE_AUTO_DISMISS_MS = 30000L
         const val CAPTURE_TIMEOUT_MS = 2500L
         const val DEFAULT_NOTE = "BEST는 파티와 AP에 따라 달라져. 절대값이 아니야."
 
         @Volatile
         var isRunning: Boolean = false
             private set
+
+        /**
+         * 숨긴 시각([hideTimeNs], System.nanoTime 기준) 이후에 만들어진 프레임인가.
+         * 타임스탬프가 없거나(0 이하) 기준이 완전히 달라 보이는 값(5초 넘게 과거)은
+         * 기기 차이로 보고 받아들이고, 숨기기 직전 프레임만 오래된 것으로 버린다.
+         */
+        fun isFrameFresh(imageTimestampNs: Long, hideTimeNs: Long): Boolean {
+            if (imageTimestampNs <= 0L || hideTimeNs <= 0L) return true
+            val delta = imageTimestampNs - hideTimeNs
+            return delta >= 0L || delta < -5_000_000_000L
+        }
+
+        /** 디스플레이 크기를 현재 방향(가로/세로)에 맞게 맞춘다. maximumWindowMetrics가 방향을 안 바꿔줄 때의 보정. */
+        fun orientSize(width: Int, height: Int, landscape: Boolean?): Pair<Int, Int> {
+            return when {
+                landscape == true && width < height -> Pair(height, width)
+                landscape == false && width > height -> Pair(height, width)
+                else -> Pair(width, height)
+            }
+        }
+
+        /** 버블 위치를 화면 안으로 가둔다. */
+        fun clampBubblePosition(x: Int, y: Int, screenW: Int, screenH: Int, sizePx: Int): Pair<Int, Int> {
+            return Pair(
+                x.coerceIn(0, maxOf(0, screenW - sizePx)),
+                y.coerceIn(0, maxOf(0, screenH - sizePx))
+            )
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -102,6 +135,14 @@ class OverlayService : Service() {
     private var guideLoading = false
     private var captureTimeout: Runnable? = null
     private var dismissBadge: Runnable? = null
+    private var dismissGuide: Runnable? = null
+    private var foregroundStarted = false
+
+    @Volatile
+    private var captureGeneration = 0
+
+    @Volatile
+    private var captureHideTimeNs = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -114,7 +155,7 @@ class OverlayService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                stopSelf()
+                stopSelfSafely()
                 return START_NOT_STICKY
             }
             ACTION_START -> {
@@ -123,12 +164,12 @@ class OverlayService : Service() {
                 val data = intent.getParcelableExtra<Intent>(EXTRA_RESULT_DATA)
                 if (resultCode != Activity.RESULT_OK || data == null) {
                     toastMain("화면 캡처 권한이 없어 오버레이를 시작하지 않았어.")
-                    stopSelf()
+                    stopSelfSafely()
                     return START_NOT_STICKY
                 }
                 if (!Settings.canDrawOverlays(this)) {
                     toastMain("'다른 앱 위에 표시' 권한을 먼저 허용해줘.")
-                    stopSelf()
+                    stopSelfSafely()
                     return START_NOT_STICKY
                 }
                 // Android 14+: mediaProjection 타입 전경 서비스로 먼저 올린 뒤 getMediaProjection 해야 한다.
@@ -136,13 +177,13 @@ class OverlayService : Service() {
                     startAsForeground()
                 } catch (e: Exception) {
                     toastMain("화면 캡처 서비스를 시작하지 못했어 (${e.javaClass.simpleName}).")
-                    stopSelf()
+                    stopSelfSafely()
                     return START_NOT_STICKY
                 }
                 startCapture(resultCode, data)
             }
             else -> {
-                if (!running) stopSelf()
+                if (!running) stopSelfSafely()
             }
         }
         return START_NOT_STICKY
@@ -192,11 +233,37 @@ class OverlayService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+        foregroundStarted = true
+    }
+
+    /**
+     * startForegroundService로 시작됐는데 startForeground 없이 stopSelf하면
+     * ForegroundServiceDidNotStartInTimeException이 날 수 있다. 아직 전경이 아니면
+     * 먼저 전경으로 올린 뒤 멈춘다. 백그라운드에서 그냥 시작된 경우의
+     * startForeground 거절은 잡아서 무시한다(그 경우엔 전경 의무 자체가 없다).
+     */
+    private fun stopSelfSafely() {
+        if (!foregroundStarted) {
+            try {
+                startAsForeground()
+            } catch (e: Exception) {
+                // 전경으로 못 올리면 그대로 멈춘다.
+            }
+        }
+        stopSelf()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // 회전·해상도 변경: 캡처 크기와 버블 범위를 현재 디스플레이 기준으로 다시 맞춘다.
+        if (running) {
+            mainHandler.post { resizeCaptureIfNeeded() }
+        }
     }
 
     private fun screenSize(): Pair<Int, Int> {
         val wm = windowManager ?: return Pair(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val raw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val bounds = wm.maximumWindowMetrics.bounds
             Pair(bounds.width(), bounds.height())
         } else {
@@ -204,6 +271,61 @@ class OverlayService : Service() {
             @Suppress("DEPRECATION")
             wm.defaultDisplay.getRealMetrics(dm)
             Pair(dm.widthPixels, dm.heightPixels)
+        }
+        val landscape = when (resources.configuration.orientation) {
+            Configuration.ORIENTATION_LANDSCAPE -> true
+            Configuration.ORIENTATION_PORTRAIT -> false
+            else -> null
+        }
+        return orientSize(raw.first, raw.second, landscape)
+    }
+
+    /**
+     * 현재 디스플레이 크기가 캡처 크기와 다르면 ImageReader·VirtualDisplay를 새 크기로
+     * 다시 맞추고 버블을 화면 안으로 가둔다. 메인 스레드에서 부를 것.
+     * 캡처 직전에도 불러서 onConfigurationChanged를 놓친 경우(폴더블 등)를 받는다.
+     */
+    private fun resizeCaptureIfNeeded(): Boolean {
+        val display = virtualDisplay ?: return false
+        val oldReader = imageReader ?: return false
+        val handler = captureHandler ?: return false
+        val size = screenSize()
+        if (size.first <= 0 || size.second <= 0) return false
+        if (size.first == screenWidth && size.second == screenHeight) {
+            bubbleView?.updateScreenBounds(screenWidth, screenHeight)
+            return true
+        }
+        var newReader: ImageReader? = null
+        return try {
+            val reader = ImageReader.newInstance(size.first, size.second, PixelFormat.RGBA_8888, 2)
+            newReader = reader
+            reader.setOnImageAvailableListener({ r -> onImageAvailable(r) }, handler)
+            display.setSurface(reader.surface)
+            display.resize(size.first, size.second, resources.displayMetrics.densityDpi)
+            imageReader = reader
+            screenWidth = size.first
+            screenHeight = size.second
+            try {
+                oldReader.close()
+            } catch (e: Exception) {
+            }
+            bubbleView?.updateScreenBounds(screenWidth, screenHeight)
+            true
+        } catch (e: Exception) {
+            closeReaderIfUnused(newReader)
+            false
+        } catch (e: OutOfMemoryError) {
+            closeReaderIfUnused(newReader)
+            false
+        }
+    }
+
+    private fun closeReaderIfUnused(reader: ImageReader?) {
+        if (reader != null && reader !== imageReader) {
+            try {
+                reader.close()
+            } catch (e: Exception) {
+            }
         }
     }
 
@@ -214,7 +336,7 @@ class OverlayService : Service() {
             val projection = mpm.getMediaProjection(resultCode, data)
             if (projection == null) {
                 toastMain("화면 캡처를 시작하지 못했어.")
-                stopSelf()
+                stopSelfSafely()
                 return
             }
             mediaProjection = projection
@@ -222,7 +344,7 @@ class OverlayService : Service() {
                 override fun onStop() {
                     if (!shuttingDown) {
                         toastMain("화면 캡처가 중지됐어. 오버레이를 다시 시작해줘.")
-                        stopSelf()
+                        stopSelfSafely()
                     }
                 }
             }
@@ -250,7 +372,7 @@ class OverlayService : Service() {
             )
             if (display == null) {
                 toastMain("화면 캡처 화면을 만들지 못했어. 오버레이를 다시 시작해줘.")
-                stopSelf()
+                stopSelfSafely()
                 return
             }
             virtualDisplay = display
@@ -259,10 +381,10 @@ class OverlayService : Service() {
             showBubble()
         } catch (e: SecurityException) {
             toastMain("화면 캡처 권한이 취소됐어. 오버레이를 다시 시작해줘.")
-            stopSelf()
+            stopSelfSafely()
         } catch (e: Exception) {
             toastMain("화면 캡처를 시작하지 못했어 (${e.javaClass.simpleName}).")
-            stopSelf()
+            stopSelfSafely()
         }
     }
 
@@ -275,7 +397,8 @@ class OverlayService : Service() {
         val lp = WindowManager.LayoutParams(
             size, size,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            // FLAG_SECURE: 캡처 프레임에 버블이 찍히지 않게 한다.
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_SECURE,
             PixelFormat.TRANSLUCENT
         )
         lp.gravity = Gravity.TOP or Gravity.START
@@ -287,7 +410,7 @@ class OverlayService : Service() {
             bubbleView = bubble
         } catch (e: Exception) {
             toastMain("버블을 띄우지 못했어 (${e.javaClass.simpleName}).")
-            stopSelf()
+            stopSelfSafely()
         }
     }
 
@@ -304,16 +427,42 @@ class OverlayService : Service() {
     // ---------------- 화면 캡처 ----------------
 
     private fun onImageAvailable(reader: ImageReader) {
-        // 버블을 누른 캡처 요청이 있을 때만 프레임을 가져간다(평소에는 큐에 둔 최신 프레임 유지).
+        // 캡처 요청이 무장(pendingCapture)된 뒤에 도착한 프레임만 가져간다.
         if (!pendingCapture) return
         val image = try {
             reader.acquireLatestImage()
         } catch (e: Exception) {
             null
         } ?: return
+        if (!isFrameFresh(image.timestamp, captureHideTimeNs)) {
+            // 오버레이를 숨기기 전에 만들어진 프레임 — 버리고 다음 프레임을 기다린다.
+            try {
+                image.close()
+            } catch (e: Exception) {
+            }
+            return
+        }
         pendingCapture = false
         captureTimeout?.let { mainHandler.removeCallbacks(it) }
+        captureTimeout = null
+        mainHandler.post { restoreBubble() }
         handleImage(image)
+    }
+
+    private fun restoreBubble() {
+        bubbleView?.visibility = View.VISIBLE
+    }
+
+    /** 캡처 실패 정리(메인 스레드). 세대가 다르면 이미 끝난 캡처라 건드리지 않는다. */
+    private fun failCapture(generation: Int, message: String) {
+        if (generation != captureGeneration) return
+        captureGeneration++
+        pendingCapture = false
+        captureTimeout?.let { mainHandler.removeCallbacks(it) }
+        captureTimeout = null
+        analyzing = false
+        restoreBubble()
+        toastMain(message)
     }
 
     private fun requestCapture() {
@@ -322,45 +471,64 @@ class OverlayService : Service() {
             toastMain("아직 분석 중이야. 잠깐만.")
             return
         }
-        if (pendingCapture) return
-        pendingCapture = true
         val handler = captureHandler
-        if (handler == null) {
-            pendingCapture = false
+        if (handler == null) return
+        if (!resizeCaptureIfNeeded()) {
+            toastMain("화면 크기를 맞추지 못했어. 오버레이를 다시 시작해줘.")
             return
         }
+        analyzing = true
+        val generation = ++captureGeneration
+        captureHideTimeNs = 0L
+        pendingCapture = false
+        val timeout = Runnable {
+            failCapture(
+                generation,
+                "화면 프레임을 받지 못했어. 게임 화면을 살짝 움직인 뒤 버블을 다시 눌러줘."
+            )
+        }
+        captureTimeout = timeout
+        mainHandler.postDelayed(timeout, CAPTURE_TIMEOUT_MS)
         handler.post {
+            // 1) 큐에 쌓인 오래된 프레임을 먼저 버린다.
             val reader = imageReader
-            if (reader == null) {
-                pendingCapture = false
-                return@post
-            }
-            val image = try {
-                reader.acquireLatestImage()
-            } catch (e: Exception) {
-                null
-            }
-            if (image != null) {
-                pendingCapture = false
-                handleImage(image)
-            } else {
-                // 정지 화면이라 대기 중인 프레임이 없으면 다음 프레임을 잠깐 기다린다.
-                val timeout = Runnable {
-                    if (pendingCapture) {
-                        pendingCapture = false
-                        toastMain("화면 프레임을 받지 못했어. 게임 화면을 살짝 움직인 뒤 버블을 다시 눌러줘.")
-                    }
+            if (reader != null) {
+                try {
+                    reader.acquireLatestImage()?.close()
+                } catch (e: Exception) {
                 }
-                captureTimeout = timeout
-                mainHandler.postDelayed(timeout, CAPTURE_TIMEOUT_MS)
+            }
+            // 2) 메인에서 배지·공략·버블을 숨긴 뒤 무장한다. 숨김 자체가 새 합성을
+            //    일으키므로, 그 뒤 도착하는 프레임은 오버레이 없는 최신 화면이다.
+            mainHandler.post {
+                if (generation != captureGeneration || shuttingDown || !running) {
+                    failCapture(generation, "화면 캡처가 중지됐어. 오버레이를 다시 시작해줘.")
+                    return@post
+                }
+                removeResult()
+                removeGuide()
+                bubbleView?.visibility = View.INVISIBLE
+                captureHideTimeNs = System.nanoTime()
+                pendingCapture = true
             }
         }
     }
 
+    /** 종료 경합(shutdownNow 뒤 execute)에서도 크래시하지 않게 감싼다. */
+    private fun executeAnalyzer(task: () -> Unit, onRejected: () -> Unit) {
+        try {
+            analyzerExecutor.execute { task() }
+        } catch (e: RejectedExecutionException) {
+            onRejected()
+        }
+    }
+
     private fun handleImage(image: Image) {
-        val bitmap: Bitmap? = try {
-            imageToBitmap(image, screenWidth, screenHeight)
+        val fullBitmap: Bitmap? = try {
+            imageToBitmap(image, image.width, image.height)
         } catch (e: Exception) {
+            null
+        } catch (e: OutOfMemoryError) {
             null
         } finally {
             try {
@@ -369,41 +537,72 @@ class OverlayService : Service() {
                 // 무시
             }
         }
-        if (bitmap == null) {
+        if (fullBitmap == null) {
+            analyzing = false
             toastMain("화면을 읽지 못했어. 다시 눌러줘.")
             return
         }
-        analyzing = true
-        analyzerExecutor.execute {
+        // 전체 해상도를 OCR 내내 들고 있지 않게 긴 변 상한으로 줄인다.
+        val bitmap: Bitmap = try {
+            val scaled = MlKitOcr.downscaleToMaxDimension(fullBitmap)
+            if (scaled !== fullBitmap) fullBitmap.recycle()
+            scaled
+        } catch (e: OutOfMemoryError) {
+            analyzing = false
             try {
-                val repository = DataRepository(applicationContext)
-                val loaded = repository.load()
-                val data = loaded.data
-                val checklist = ChecklistStore(applicationContext)
-                    .load(data.allCombatants.toSet(), data.cardInfo.keys.toSet())
-                val targets = (checklist.favorites + checklist.targets).toSet()
-                val outcome = Analyzer.analyze(
-                    bitmap.width, bitmap.height,
-                    { region -> MlKitOcr.cropAndRecognize(bitmap, region) },
-                    data = data,
-                    owned = emptySet(),
-                    targets = targets
-                )
-                bitmap.recycle()
-                mainHandler.post {
-                    analyzing = false
-                    if (running && !shuttingDown) showResult(outcome)
-                }
-            } catch (e: Exception) {
-                try {
-                    bitmap.recycle()
-                } catch (_: Exception) {
-                }
-                mainHandler.post {
-                    analyzing = false
-                    toastMain("인식 중 문제가 생겼어 (${e.javaClass.simpleName}). 다시 눌러줘.")
-                }
+                fullBitmap.recycle()
+            } catch (_: Exception) {
             }
+            toastMain("화면이 너무 커서 읽지 못했어. 다시 눌러줘.")
+            return
+        }
+        executeAnalyzer(
+            task = {
+                try {
+                    val repository = DataRepository(applicationContext)
+                    val loaded = repository.load()
+                    val data = loaded.data
+                    val checklist = ChecklistStore(applicationContext)
+                        .load(data.allCombatants.toSet(), data.cardInfo.keys.toSet())
+                    val targets = (checklist.favorites + checklist.targets).toSet()
+                    val outcome = Analyzer.analyze(
+                        bitmap.width, bitmap.height,
+                        { region -> MlKitOcr.cropAndRecognize(bitmap, region) },
+                        data = data,
+                        owned = emptySet(),
+                        targets = targets
+                    )
+                    bitmap.recycle()
+                    mainHandler.post {
+                        analyzing = false
+                        if (running && !shuttingDown) showResult(outcome)
+                    }
+                } catch (e: Exception) {
+                    recycleQuietly(bitmap)
+                    mainHandler.post {
+                        analyzing = false
+                        toastMain("인식 중 문제가 생겼어 (${e.javaClass.simpleName}). 다시 눌러줘.")
+                    }
+                } catch (e: OutOfMemoryError) {
+                    recycleQuietly(bitmap)
+                    mainHandler.post {
+                        analyzing = false
+                        toastMain("메모리가 부족해 인식하지 못했어. 다시 눌러줘.")
+                    }
+                }
+            },
+            onRejected = {
+                recycleQuietly(bitmap)
+                analyzing = false
+                toastMain("오버레이가 종료 중이라 인식하지 않았어.")
+            }
+        )
+    }
+
+    private fun recycleQuietly(bitmap: Bitmap) {
+        try {
+            bitmap.recycle()
+        } catch (_: Exception) {
         }
     }
 
@@ -546,7 +745,9 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            // FLAG_SECURE: 다음 캡처에 배지·공략 글자가 찍혀 자기 자신을 OCR하지 않게 한다.
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_SECURE,
             PixelFormat.TRANSLUCENT
         )
         lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -578,7 +779,7 @@ class OverlayService : Service() {
     private fun requestGuide() {
         if (!running || shuttingDown || guideLoading) return
         guideLoading = true
-        analyzerExecutor.execute {
+        executeAnalyzer(task = {
             val guide = try {
                 val d = DataRepository(applicationContext).load().data
                 val cl = ChecklistStore(applicationContext)
@@ -597,7 +798,9 @@ class OverlayService : Service() {
                     showGuide(guide)
                 }
             }
-        }
+        }, onRejected = {
+            guideLoading = false
+        })
     }
 
     private fun showGuide(guide: ChaosGuide.Guide) {
@@ -666,7 +869,9 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            // FLAG_SECURE: 다음 캡처에 배지·공략 글자가 찍혀 자기 자신을 OCR하지 않게 한다.
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_SECURE,
             PixelFormat.TRANSLUCENT
         )
         lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -676,7 +881,11 @@ class OverlayService : Service() {
             guideView = root
         } catch (e: Exception) {
             toastMain("공략을 띄우지 못했어 (${e.javaClass.simpleName}).")
+            return
         }
+        val dismiss = Runnable { removeGuide() }
+        dismissGuide = dismiss
+        mainHandler.postDelayed(dismiss, GUIDE_AUTO_DISMISS_MS)
     }
 
     private fun guideRow(label: String, text: String, labelColor: Int, top: Int = 5): View {
@@ -694,6 +903,8 @@ class OverlayService : Service() {
     }
 
     private fun removeGuide() {
+        dismissGuide?.let { mainHandler.removeCallbacks(it) }
+        dismissGuide = null
         val v = guideView ?: return
         try {
             windowManager?.removeView(v)
@@ -718,7 +929,9 @@ class OverlayService : Service() {
     // ---------------- 정리 ----------------
 
     private fun releaseCapture() {
+        captureGeneration++
         pendingCapture = false
+        restoreBubble()
         captureTimeout?.let { mainHandler.removeCallbacks(it) }
         captureTimeout = null
         running = false
@@ -776,6 +989,7 @@ class OverlayService : Service() {
         } catch (e: Exception) {
         }
         isRunning = false
+        foregroundStarted = false
         super.onDestroy()
     }
 }
@@ -789,8 +1003,8 @@ class BubbleView(
     context: Context,
     private val wm: WindowManager,
     private val params: WindowManager.LayoutParams,
-    private val screenW: Int,
-    private val screenH: Int,
+    private var screenW: Int,
+    private var screenH: Int,
     private val onTap: () -> Unit,
     private val onLongPress: () -> Unit = {}
 ) : View(context) {
@@ -826,6 +1040,22 @@ class BubbleView(
         contentDescription = "카제나 헬퍼 버블 — 누르면 화면을 읽어 1순위 추천, 길게 누르면 내 파티 공략"
         isClickable = true
         isLongClickable = true
+    }
+
+    /** 회전·해상도 변경 뒤 이동 범위를 새 화면 기준으로 바꾸고 위치를 화면 안으로 가둔다. */
+    fun updateScreenBounds(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        screenW = width
+        screenH = height
+        val (x, y) = OverlayService.clampBubblePosition(params.x, params.y, screenW, screenH, sizePx)
+        if (x != params.x || y != params.y) {
+            params.x = x
+            params.y = y
+            try {
+                wm.updateViewLayout(this, params)
+            } catch (e: Exception) {
+            }
+        }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {

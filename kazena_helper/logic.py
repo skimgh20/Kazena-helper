@@ -6,15 +6,23 @@ from . import data
 def combo_status(combo, owned):
     """조합 상태: ('완성'|'한 명 부족'|'멀음', 부족한 멤버 목록, 채운 대안 or None)."""
     owned = set(owned)
-    missing = [m for m in combo["members"] if m not in owned]
+    # 원격 데이터 검증에서 강제하지만, 키가 빠져 있어도 죽지 않게 .get으로 읽는다.
+    combo = combo if isinstance(combo, dict) else {}
+    members = combo.get("members")
+    members = [m for m in members if isinstance(m, str)] \
+        if isinstance(members, (list, tuple)) else []
+    alternatives = combo.get("alternatives")
+    alternatives = [a for a in alternatives if isinstance(a, str)] \
+        if isinstance(alternatives, (list, tuple)) else []
+    missing = [m for m in members if m not in owned]
     filled_alt = None
-    if combo["alternatives"]:
-        for alt in combo["alternatives"]:
+    if alternatives:
+        for alt in alternatives:
             if alt in owned:
                 filled_alt = alt
                 break
         if filled_alt is None:
-            missing = missing + ["마지막 1자리 (" + "/".join(combo["alternatives"]) + " 중 1명)"]
+            missing = missing + ["마지막 1자리 (" + "/".join(alternatives) + " 중 1명)"]
     if not missing:
         return ("완성", [], filled_alt)
     if len(missing) == 1:

@@ -52,27 +52,93 @@ def split_three_slots(image, overlap=0):
             for region in three_slot_regions(image.width, image.height, overlap)]
 
 
-def ocr_with_split(image, split, probe=None, overlap=0):
-    """3칸 분할 인식 후 필요하면 전체 화면으로 자동 폴백.
+def _merge_texts(*texts):
+    """OCR 결과들을 줄 단위로 합친다. 같은 줄 중복은 한 번만 남긴다."""
+    seen = set()
+    lines = []
+    for text in texts:
+        for line in str(text or "").splitlines():
+            line = line.strip()
+            if line and line not in seen:
+                seen.add(line)
+                lines.append(line)
+    return "\n".join(lines)
 
-    반환: (텍스트, 엔진이름, 3칸 분할 사용 여부)
-    split이 False면 바로 전체 이미지를 읽는다. 분할 결과를 probe(text)가
-    False로 판단하거나 분할 인식이 실패하면 전체 이미지로 다시 읽는다.
+
+def _probe_count(probe, text):
+    """probe 결과 정규화. int면 찾은 선택지 수, bool이면 그대로, 실패면 0."""
+    try:
+        result = probe(text)
+    except Exception:
+        return 0
+    if isinstance(result, bool):
+        return result
+    if isinstance(result, int):
+        return max(0, result)
+    return bool(result)
+
+
+def ocr_with_split(image, split, probe=None, overlap=0):
+    """3칸 분할 인식 후 일부만 찾으면 전체 화면으로 재시도해 합친다.
+
+    반환: (텍스트, 엔진이름, 분할 결과 포함 여부)
+    split이 False면 바로 전체 이미지를 읽는다.
+    probe(text)는 찾은 선택지 수를 int로 돌려주는 것을 권장한다.
+    분할 결과가 완전하다고 보려면 칸마다 선택지가 1개 이상 있고
+    합쳐서 3개 이상이어야 한다. 하나라도 모자라면(가운데 카드가
+    잘린 경우 등) 전체 이미지 OCR을 추가로 돌려 두 결과를 합친다.
+    probe가 bool을 돌려주면 옛 방식대로 True일 때만 분할 결과를 확정한다.
+    칸 인식이 일부 실패해도 나머지 칸 결과는 버리지 않고 전체 재시도와
+    합친다. 전체 재시도까지 실패하면 부분 결과라도 돌려준다.
     """
-    if split:
+    if not split:
+        text, engine = ocr_image(image)
+        return text, engine, False
+
+    texts, engine, failures = [], "", 0
+    for slot in split_three_slots(image, overlap):
         try:
-            texts, engine = [], ""
-            for slot in split_three_slots(image, overlap):
-                slot_text, slot_engine = ocr_image(slot)
-                texts.append(slot_text)
-                engine = slot_engine
-            combined = "\n".join(texts)
-            if probe is None or probe(combined):
-                return combined, engine, True
-        except (OcrUnavailable, OcrFailed):
-            pass  # 분할 인식 실패 → 전체 화면으로 재시도
-    text, engine = ocr_image(image)
-    return text, engine, False
+            slot_text, slot_engine = ocr_image(slot)
+        except OcrUnavailable:
+            # 엔진 자체가 없으면 나머지 칸도 같은 결과라 바로 전체 재시도로 간다.
+            failures += 1
+            texts.append("")
+            break
+        except OcrFailed:
+            failures += 1
+            texts.append("")
+            continue
+        texts.append(slot_text)
+        engine = slot_engine
+    combined = "\n".join(texts)
+
+    complete = False
+    if not failures:
+        if probe is None:
+            complete = True
+        else:
+            combined_count = _probe_count(probe, combined)
+            if isinstance(combined_count, bool):
+                complete = combined_count
+            else:
+                slot_counts = [_probe_count(probe, text) for text in texts]
+                complete = (
+                    combined_count >= 3
+                    and all(isinstance(c, int) and not isinstance(c, bool)
+                            and c >= 1 for c in slot_counts)
+                )
+    if complete:
+        return combined, engine, True
+
+    try:
+        full_text, full_engine = ocr_image(image)
+    except (OcrUnavailable, OcrFailed):
+        if any(text.strip() for text in texts):
+            return _merge_texts(combined), engine, True
+        raise
+    if any(text.strip() for text in texts):
+        return _merge_texts(combined, full_text), full_engine or engine, True
+    return full_text, full_engine, False
 
 
 def parse_ocr_output(raw):

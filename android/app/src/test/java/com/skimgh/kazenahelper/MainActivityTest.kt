@@ -314,7 +314,7 @@ class MainActivityTest {
         assertTrue(hasTextContaining(activity, "중심부 — 물음표(사건) 위주로 복제·신 번뜩임을 노려"))
         assertTrue(hasTextContaining(activity, "'기억 소거' 대신 '심리 상담' 선택"))
         // 헤더 버전
-        assertTrue(hasTextContaining(activity, "v1.0.1"))
+        assertTrue(hasTextContaining(activity, "v1.0.2"))
     }
 
     @Test

@@ -58,11 +58,13 @@ class KazenaHelper(tk.Tk):
         self.split_three_var = tk.BooleanVar(
             value=bool(self.settings.get("split_three", False)))
         self.remote_sync_var = tk.BooleanVar(
-            value=bool(self.settings.get("remote_sync", False)))
+            value=self.settings.get("remote_sync") is True)
+        self.update_check_var = tk.BooleanVar(
+            value=self.settings.get("update_check", True) is not False)
+        self._settings_save_failed = False
 
-        geometry = self.settings.get("geometry")
-        if not isinstance(geometry, str) or not geometry:
-            geometry = "560x720"
+        # 미니 모드 크기가 저장돼 있어도 다음 실행은 정상 크기로 시작한다.
+        geometry = storage.sanitize_geometry(self.settings.get("geometry"))
         try:
             self.geometry(geometry)
         except tk.TclError:
@@ -96,7 +98,8 @@ class KazenaHelper(tk.Tk):
         self.refresh_recommend()
         # 업데이트 찌꺼기 정리와 새 버전 확인은 시작을 막지 않게 뒤에서 한다.
         updater.cleanup_leftovers_async()
-        self.after(1500, lambda: self._check_update(manual=False))
+        if self.update_check_var.get():
+            self.after(1500, lambda: self._check_update(manual=False))
         if self.remote_sync_var.get():
             # 선택 기능: 원격 데이터는 시작을 막지 않게 뒤에서 조용히 확인한다.
             self.after(2500, self._sync_remote_data_async)
@@ -132,22 +135,37 @@ class KazenaHelper(tk.Tk):
         self.save_settings()
 
     def save_settings(self):
+        """설정 저장. 실패하면 조용히 넘기지 않고 상태줄에 알린다."""
         self.settings.update(
             {
                 "owned": sorted(self.owned),
                 "topmost": self.topmost_var.get(),
-                "geometry": self.geometry(),
+                # 미니 모드 크기는 저장하지 않는다(다음 실행이 작게 시작 방지).
+                "geometry": storage.geometry_for_save(
+                    self.geometry(), mini_mode=self.mini_mode,
+                    normal_geometry=self._normal_geometry,
+                    previous=self.settings.get("geometry")),
                 "scrcpy_path": self.scrcpy_var.get() if hasattr(self, "scrcpy_var") else "",
                 "tab": self.notebook.index("current") if hasattr(self, "notebook") else 0,
                 "split_three": bool(self.split_three_var.get()),
                 "remote_sync": bool(self.remote_sync_var.get()),
+                "update_check": bool(self.update_check_var.get()),
                 "checklist": self.checklist,
             }
         )
         try:
             storage.save_json(self.settings_file, self.settings)
-        except OSError:
-            pass
+        except OSError as exc:
+            self._settings_save_failed = True
+            if hasattr(self, "update_status"):
+                self.update_status.configure(
+                    text=f"설정 저장 실패: {exc} (폴더 쓰기 권한을 확인해줘)",
+                    foreground="#cf222e")
+            return False
+        if self._settings_save_failed and hasattr(self, "update_status"):
+            self._settings_save_failed = False
+            self.update_status.configure(text="", foreground="#1a7f37")
+        return True
 
     def _on_tab_changed(self, _event=None):
         self.save_settings()
@@ -209,6 +227,11 @@ class KazenaHelper(tk.Tk):
                      f"릴리스 페이지에서 받아줘: {release.html_url or updater.RELEASES_URL}",
                 foreground="#9a6700",
             )
+            return
+        if not messagebox.askyesno(
+                "카제나 헬퍼",
+                f"{release.tag} 업데이트를 받아 지금 파일을 교체하고 재시작할까?\n"
+                "실패하면 기존 파일을 유지해."):
             return
         self.update_button.configure(state="disabled")
         self.update_status.configure(text="새 버전 받는 중…", foreground="#666666")
@@ -272,11 +295,12 @@ class KazenaHelper(tk.Tk):
             "[추천 조합]",
         ]
         for combo in data.COMBOS:
-            members = " + ".join(combo["members"])
-            if combo["alternatives"]:
-                members += " + (" + "/".join(combo["alternatives"]) + " 중 1명)"
-            lines.append(f"· {combo['name']}: {members}")
-            if combo["note"]:
+            members = " + ".join(combo.get("members") or [])
+            alternatives = combo.get("alternatives") or []
+            if alternatives:
+                members += " + (" + "/".join(alternatives) + " 중 1명)"
+            lines.append(f"· {combo.get('name', '')}: {members}")
+            if combo.get("note"):
                 lines.append(f"   {combo['note']}")
         lines += ["", "[전투원 메모]"]
         for name, note in data.NOTES.items():
@@ -360,8 +384,8 @@ class KazenaHelper(tk.Tk):
         lines.append("[지금 만들 수 있는 조합]")
         if result["complete"]:
             for combo in result["complete"]:
-                lines.append(f"· {combo['name']}")
-                if combo["note"]:
+                lines.append(f"· {combo.get('name', '')}")
+                if combo.get("note"):
                     lines.append(f"   {combo['note']}")
         else:
             lines.append("· 아직 완성되는 조합이 없어")
@@ -477,7 +501,7 @@ class KazenaHelper(tk.Tk):
             variable=self.split_three_var, command=self.save_settings,
         ).pack(side="left")
         ttk.Label(
-            opts_row, text="각 칸을 따로 읽어 글자 섞임을 줄여. 못 찾으면 전체로 다시 읽어.",
+            opts_row, text="각 칸을 따로 읽어 글자 섞임을 줄여. 일부만 찾으면 전체로 다시 읽어 합쳐.",
             font=("맑은 고딕", 8), foreground="#666666",
         ).pack(side="left", padx=6)
 
@@ -614,9 +638,13 @@ class KazenaHelper(tk.Tk):
 
     @staticmethod
     def _ocr_with_split(image, split, owned, targets):
-        """(텍스트, 엔진, 3칸 분할 사용 여부). 분할 결과가 비면 전체로 재시도."""
+        """(텍스트, 엔진, 분할 결과 포함 여부).
+
+        probe는 찾은 선택지 수를 돌려준다. 3칸 중 일부만 찾으면
+        ocr.ocr_with_split이 전체 화면으로 재시도해 결과를 합친다.
+        """
         def probe(text):
-            return bool(matching.rank_choices(
+            return len(matching.rank_choices(
                 text, owned=owned, card_info=cards.CARD_INFO, targets=targets)["choices"])
 
         return ocr.ocr_with_split(image, split, probe=probe)
@@ -667,7 +695,7 @@ class KazenaHelper(tk.Tk):
                     "카드 이름이 헷갈리면 🃏 카드 탭에서 전투원별 카드를 확인해줘.",
                 ])
                 return
-            note = " · 3칸 분할" if used_split else ""
+            note = " · 3칸 분할(+전체 재확인)" if used_split else ""
             self.capture_status.configure(text=f"인식 완료 ({engine}{note}).")
             self.mini_status.configure(text=f"인식 완료 ({engine}{note}).")
             self._show_ranking(payload, ocr_text=payload)
@@ -1005,7 +1033,12 @@ class KazenaHelper(tk.Tk):
         ).pack(side="left", padx=6, pady=6)
         ttk.Checkbutton(
             update_box,
-            text="원격 데이터 확인 (선택 · 시작 시 백그라운드, SHA-256 검증)",
+            text="시작할 때 새 버전 확인",
+            variable=self.update_check_var, command=self.save_settings,
+        ).pack(anchor="w", padx=6)
+        ttk.Checkbutton(
+            update_box,
+            text="원격 데이터 확인 (선택 · 켰을 때만 캐시 적용, SHA-256 검증)",
             variable=self.remote_sync_var, command=self.save_settings,
         ).pack(anchor="w", padx=6, pady=(0, 6))
 
@@ -1026,7 +1059,7 @@ class KazenaHelper(tk.Tk):
         result_queue = queue.Queue()
 
         def work():
-            result_queue.put(remote_data.sync())
+            result_queue.put(remote_data.sync(bundled_data_date=data.DATA_DATE))
 
         def poll():
             try:
@@ -1037,7 +1070,10 @@ class KazenaHelper(tk.Tk):
             if result.get("status") == "updated":
                 self.update_status.configure(
                     text=result.get("message", ""), foreground="#1a7f37")
-            # 실패·오프라인·검증 실패는 조용히 넘어간다(번들 데이터 유지).
+            elif result.get("status") in ("stale", "invalid"):
+                self.update_status.configure(
+                    text=result.get("message", ""), foreground="#9a6700")
+            # 오프라인 등 실패는 조용히 넘어간다(번들 데이터 유지).
 
         threading.Thread(target=work, daemon=True).start()
         self.after(200, poll)
@@ -1048,14 +1084,22 @@ class KazenaHelper(tk.Tk):
             filetypes=[("실행 파일", "*.exe"), ("모든 파일", "*.*")],
         )
         if path:
+            if not capture.is_scrcpy_path(path):
+                messagebox.showwarning(
+                    "카제나 헬퍼",
+                    "파일명이 scrcpy.exe인 파일만 지정할 수 있어.\n"
+                    "공식 깃허브 Genymobile/scrcpy 에서 받은 scrcpy.exe를 골라줘.")
+                return
             self.scrcpy_var.set(path)
             self.save_settings()
 
     def _run_scrcpy(self):
         path = self.scrcpy_var.get().strip()
-        if not path or not os.path.isfile(path):
+        if not capture.is_scrcpy_path(path):
             messagebox.showwarning(
-                "카제나 헬퍼", "scrcpy.exe 경로를 먼저 지정해줘.\n공식 깃허브 Genymobile/scrcpy 에서 받을 수 있어."
+                "카제나 헬퍼",
+                "파일명이 scrcpy.exe인 경로를 먼저 지정해줘.\n"
+                "공식 깃허브 Genymobile/scrcpy 에서 받을 수 있어."
             )
             return
         self.save_settings()

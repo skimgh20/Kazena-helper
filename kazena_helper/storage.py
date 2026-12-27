@@ -6,10 +6,13 @@
 
 import json
 import os
+import re
 
 
 def save_json(path, obj):
     """원자적 저장 + .bak 백업. 성공하면 True."""
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
     tmp = path + ".tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
@@ -26,13 +29,20 @@ def save_json(path, obj):
         bak_tmp = path + ".bak.tmp"
         try:
             with open(path, "rb") as src:
-                old = src.read()
+                old = src.read(4 * 1024 * 1024 + 1)
+            # 깨진 본 파일로 멀쩡한 .bak를 덮지 않는다.
+            try:
+                parsed_old = json.loads(old.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                parsed_old = None
+            if not isinstance(parsed_old, dict) or len(old) > 4 * 1024 * 1024:
+                raise ValueError("기존 파일이 깨져 있어 백업을 유지한다")
             with open(bak_tmp, "wb") as dst:
                 dst.write(old)
                 dst.flush()
                 os.fsync(dst.fileno())
             os.replace(bak_tmp, path + ".bak")
-        except OSError:
+        except (OSError, ValueError):
             try:
                 os.unlink(bak_tmp)
             except OSError:
@@ -52,8 +62,11 @@ def load_json(path, default):
     """본 파일 -> 백업 -> 기본값 순으로 읽는다."""
     for candidate in (path, path + ".bak"):
         try:
-            with open(candidate, encoding="utf-8") as f:
-                value = json.load(f)
+            with open(candidate, "rb") as f:
+                raw = f.read(4 * 1024 * 1024 + 1)
+            if len(raw) > 4 * 1024 * 1024:
+                continue
+            value = json.loads(raw.decode("utf-8"))
             if isinstance(value, dict):
                 return value
         except (OSError, ValueError):
@@ -97,3 +110,30 @@ def normalize_checklist(raw, valid_combatants=None, valid_cards=None):
     )
     result["target_cards"] = clean(raw.get("target_cards"), valid_cards)
     return result
+
+
+_GEOMETRY_RE = re.compile(r"^(\d+)x(\d+)([+-]\d+[+-]\d+)?$")
+DEFAULT_GEOMETRY = "560x720"
+MIN_WINDOW_WIDTH = 440
+MIN_WINDOW_HEIGHT = 520
+
+
+def sanitize_geometry(value, default=DEFAULT_GEOMETRY):
+    """저장된 창 크기 검사. 미니 모드 크기처럼 너무 작으면 기본값으로."""
+    if not isinstance(value, str):
+        return default
+    match = _GEOMETRY_RE.match(value.strip())
+    if not match:
+        return default
+    width, height = int(match.group(1)), int(match.group(2))
+    if width < MIN_WINDOW_WIDTH or height < MIN_WINDOW_HEIGHT:
+        return default
+    return value.strip()
+
+
+def geometry_for_save(current, mini_mode=False, normal_geometry=None,
+                      previous=None):
+    """설정에 저장할 창 크기. 미니 모드 크기는 저장하지 않는다."""
+    if mini_mode:
+        return sanitize_geometry(normal_geometry or previous)
+    return sanitize_geometry(current)

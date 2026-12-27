@@ -80,7 +80,8 @@ def event_status(start=None, end=None, now=None):
 
     - 아직 시작 전: 시작일까지 D-N, phase="upcoming"
     - 진행 중 + 마감 있음: 마감일까지 D-N/오늘 마감, phase="active"
-    - 진행 중 + 마감 없음: "진행 중", phase="active"
+    - 시작 지남 + 마감 없음: "종료일 미정", phase="unknown_end"
+      (끝났는지 알 수 없어 "진행 중"이라고 단정하지 않는다)
     - 마감 지남: "마감", closed=True
     """
     current = _as_kst(now)
@@ -94,8 +95,8 @@ def event_status(start=None, end=None, now=None):
         return {"label": f"D-{days}", "days": days, "closed": False, "today": False,
                 "urgent": days <= URGENT_DAYS, "phase": "upcoming"}
     if end_dt is None:
-        return {"label": "진행 중", "days": None, "closed": False, "today": False,
-                "urgent": False, "phase": "active"}
+        return {"label": "종료일 미정", "days": None, "closed": False,
+                "today": False, "urgent": False, "phase": "unknown_end"}
     days = (end_dt.date() - current.date()).days
     if days <= 0:
         return {"label": "오늘 마감", "days": 0, "closed": False, "today": True,
@@ -144,7 +145,7 @@ def build_schedule_lines(game_data, now=None):
     for pickup in game_data.get("pickups", []):
         status = event_status(pickup.get("start"), pickup.get("end"), current)
         badge = _badge_text(status, "pickup")
-        period = pickup["start"] + " ~ " + (pickup.get("end") or "")
+        period = pickup.get("start", "") + " ~ " + (pickup.get("end") or "종료일 미정")
         text = f"· {period}: {pickup['title']}"
         if badge:
             text = f"· {badge} {period}: {pickup['title']}"
@@ -192,7 +193,7 @@ def _format_period(start, end):
     if left and right:
         return f"{left} ~ {right}"
     if left:
-        return f"{left} ~"
+        return f"{left} ~ 종료일 미정"
     if right:
         return f"~ {right}"
     return ""

@@ -6,12 +6,16 @@
    ``https://api.github.com/repos/skimgh20/Kazena-helper/releases/latest``
    를 조회한다.
 2. 릴리스 태그(``v0.3.0``)가 지금 버전보다 높으면 화면에 알린다.
-3. 버튼을 누르면 ``Kazena-Helper.exe`` 를 임시 파일로 받고, 크기·EXE
-   형식을 검증한 뒤, 실행 중인 EXE 를 임시 폴더 백업으로 이름 바꾸고
-   (윈도우는 실행 중 파일도 이름 변경은 허용한다) 새 파일을 정식 이름
-   자리에 넣고 바로 다시 실행한다. 복사본(``Kazena-Helper (2).exe``)으로
-   실행 중이어도 정식 이름 하나로 합쳐진다. 중간에 실패하면 원래대로
-   되돌리고 기존 파일을 유지한다.
+3. 버튼을 누르면 ``Kazena-Helper.exe`` 를 임시 파일로 받고, 크기 상한·
+   SHA-256·EXE 형식을 검증한 뒤, 실행 중인 EXE 를 임시 폴더 백업으로
+   이름 바꾸고(윈도우는 실행 중 파일도 이름 변경은 허용한다) 새 파일을
+   정식 이름 자리에 넣고 바로 다시 실행한다. 복사본
+   (``Kazena-Helper (2).exe``)으로 실행 중이면 정식 이름 자리에 있던
+   기존 파일도 따로 백업한다. 중간에 실패하거나 새 버전이 뜨자마자
+   죽으면 원래대로 되돌리고 기존 파일을 유지한다.
+4. 시작 시 정리는 확실히 이 프로그램이 만든 임시 파일
+   (``kazena-helper-old-<uuid>.exe``, ``*.kazena-update-*.tmp``)만 지운다.
+   복사본 EXE나 사용자가 둔 백업 파일은 묻지 않고 지우지 않는다.
 
 네트워크 실패·저장소 없음(404) 같은 예외는 전부 잡아서 결과 객체로
 돌려준다. 업데이트 확인 때문에 프로그램 실행이 막히는 일은 없다.
@@ -48,18 +52,28 @@ ASSET_NAME = "Kazena-Helper.exe"
 BACKUP_PREFIX = "kazena-helper-old-"
 # 정식 이름 + 브라우저 중복 다운로드 복사본 "(2)" 까지 인식한다.
 _APP_EXE_RE = re.compile(r"^Kazena-Helper(?: \(\d+\))?\.exe$", re.IGNORECASE)
+# 확실히 이 프로그램이 만든 임시 파일만 정리 대상이다. 복사본 EXE
+# (Kazena-Helper (2).exe)나 .old.exe 같은 사용자 백업으로 보이는 이름은
+# 시작 시 묻지 않고 지우지 않는다.
 _LEFTOVER_RE = re.compile(
-    r"^Kazena-Helper(?: \(\d+\))?\.exe"
-    r"(?:\.old\.exe|\.update\.exe|\.update\.tmp"
-    r"|\.kazena-update-.+\.tmp|\.update\.tmp\.kazena-update-.+\.tmp)$",
+    r"^(?:kazena-helper-old-[0-9a-f]{32}\.exe"
+    r"|Kazena-Helper(?: \(\d+\))?\.exe\.kazena-update-[A-Za-z0-9_]+\.tmp)$",
     re.IGNORECASE,
 )
+# 다운로드 크기 상한. asset_size가 0(모름)이어도 이 상한은 적용된다.
+MAX_DOWNLOAD_BYTES = 128 * 1024 * 1024
+_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 HEADERS = {
     "Accept": "application/vnd.github+json",
     "User-Agent": f"Kazena-helper/{__version__} (github.com/{REPO})",
 }
-# 릴리스 첨부 파일은 github.com → *.githubusercontent.com 으로 리다이렉트된다.
-_ALLOWED_HOSTS = ("github.com", "githubusercontent.com")
+# 릴리스 첨부 파일은 github.com에서 아래 두 호스트 중 하나로 리다이렉트된다.
+# githubusercontent.com 전체가 아니라 실제 릴리스 자산 호스트만 허용한다.
+_ALLOWED_HOSTS = (
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+)
 
 
 def _is_app_exe_name(name: str) -> bool:
@@ -80,7 +94,7 @@ class ReleaseInfo:
     version: str             # 예: "0.3.0"
     asset_url: str           # EXE 다운로드 주소
     asset_size: int = 0      # 바이트 (모르면 0)
-    asset_digest: str = ""   # "sha256:<hex>" (API가 주면 검증)
+    asset_digest: str = ""   # "sha256:<hex>" (없거나 형식이 다르면 다운로드 거부)
     html_url: str = ""       # 릴리스 페이지
 
 
@@ -135,8 +149,18 @@ def _is_allowed_url(url: str) -> bool:
     if parsed.scheme != "https":
         return False
     host = (parsed.hostname or "").lower()
-    return any(host == allowed or host.endswith("." + allowed)
-               for allowed in _ALLOWED_HOSTS)
+    if host not in _ALLOWED_HOSTS:
+        return False
+    if host == "github.com":
+        # 시작 주소는 이 저장소의 릴리스 자산 경로만 허용한다.
+        prefix = f"/{REPO}/releases/download/"
+        return parsed.path.startswith(prefix) and parsed.path.endswith(
+            "/" + ASSET_NAME)
+    return True
+
+
+def _valid_digest(digest) -> bool:
+    return bool(_DIGEST_RE.match(str(digest or "").lower()))
 
 
 def _release_from_payload(payload) -> Optional[ReleaseInfo]:
@@ -156,9 +180,9 @@ def _release_from_payload(payload) -> Optional[ReleaseInfo]:
             size = int(asset.get("size") or 0)
         except (TypeError, ValueError):
             size = 0
+        # 형식이 다른 digest를 빈 값으로 지워 검증을 건너뛰지 않는다.
+        # 원본을 그대로 넘겨 다운로드 단계에서 fail-closed로 거부한다.
         digest = str(asset.get("digest") or "")
-        if not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest):
-            digest = ""
         return ReleaseInfo(
             tag=tag,
             version=tag.lstrip("vV"),
@@ -177,7 +201,10 @@ def check_for_update(current_version: str = __version__, opener=None,
     request = urllib.request.Request(API_URL, headers=HEADERS)
     try:
         with open_url(request, timeout=timeout) as response:
-            payload = json.loads(response.read().decode("utf-8"))
+            raw = response.read(1024 * 1024 + 1)
+            if len(raw) > 1024 * 1024:
+                raise ValueError("릴리스 응답이 너무 큼")
+            payload = json.loads(raw.decode("utf-8"))
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return UpdateCheck("no_release", message="아직 릴리스가 없어.")
@@ -191,6 +218,12 @@ def check_for_update(current_version: str = __version__, opener=None,
         return UpdateCheck("no_release",
                            message="릴리스에 EXE 파일이 없어서 업데이트할 수 없어.")
     if is_newer(release.version, current_version):
+        if not _valid_digest(release.asset_digest):
+            return UpdateCheck(
+                "error", release=release,
+                message="새 버전이 있지만 릴리스 해시 정보가 없거나 형식이 "
+                        "달라 자동 업데이트를 막았어. 릴리스 페이지에서 "
+                        f"직접 받아줘: {release.html_url or RELEASES_URL}")
         return UpdateCheck(
             "update", release=release,
             message=f"새 버전 {release.tag} 가 나왔어. (지금 v{current_version})")
@@ -278,8 +311,12 @@ def _download_once(release: ReleaseInfo, dest_dir: str, opener=None,
         _remove_quietly(dest)
         raise _DownloadStorageError(dest or dest_dir, exc) from exc
 
+    # asset_size를 모르면(0) 전체 상한, 알면 그 크기가 스트리밍 상한이다.
+    limit = MAX_DOWNLOAD_BYTES
+    if release.asset_size and release.asset_size > 0:
+        limit = min(limit, release.asset_size)
     _log(f"download start tag={release.tag} dest={dest} "
-         f"expected_size={release.asset_size}")
+         f"expected_size={release.asset_size} limit={limit}")
     request = urllib.request.Request(release.asset_url, headers=HEADERS)
     open_url = opener or urllib.request.urlopen
     received = 0
@@ -325,6 +362,11 @@ def _download_once(release: ReleaseInfo, dest_dir: str, opener=None,
                         f"로그: {update_log_path()})") from exc
                 if not chunk:
                     break
+                if received + len(chunk) > limit:
+                    raise UpdateError(
+                        "받은 파일이 예상 크기 상한을 넘어서 중단했어. "
+                        f"({received + len(chunk)}>{limit}바이트 · "
+                        f"로그: {update_log_path()})")
                 hasher.update(chunk)
                 try:
                     out.write(chunk)
@@ -359,13 +401,19 @@ def _download_once(release: ReleaseInfo, dest_dir: str, opener=None,
         raise UpdateError(
             "받은 파일을 확인할 수 없어서 중단했어. "
             f"(원인: {_error_detail(exc)} · 로그: {update_log_path()})") from exc
-    if release.asset_digest:
-        expected = release.asset_digest.split(":", 1)[1]
-        if hasher.hexdigest() != expected:
-            _remove_quietly(dest)
-            raise UpdateError(
-                "받은 파일이 릴리스 해시와 달라서 중단했어. 다시 눌러줘. "
-                f"(로그: {update_log_path()})")
+    # digest가 없거나 형식이 다르면 검증을 건너뛰지 않고 거부한다(fail-closed).
+    if not _valid_digest(release.asset_digest):
+        _remove_quietly(dest)
+        raise UpdateError(
+            "릴리스 해시 정보가 없거나 형식이 달라서 중단했어. "
+            f"릴리스 페이지에서 직접 받아줘: {release.html_url or RELEASES_URL} "
+            f"(로그: {update_log_path()})")
+    expected = str(release.asset_digest).lower().split(":", 1)[1]
+    if hasher.hexdigest() != expected:
+        _remove_quietly(dest)
+        raise UpdateError(
+            "받은 파일이 릴리스 해시와 달라서 중단했어. 다시 눌러줘. "
+            f"(로그: {update_log_path()})")
     if magic != b"MZ":
         _remove_quietly(dest)
         raise UpdateError(
@@ -386,6 +434,17 @@ def download_update(release: ReleaseInfo, dest_dir: str, opener=None,
     if not _is_allowed_url(release.asset_url):
         raise UpdateError(
             f"다운로드 주소가 이상해서 중단했어. (로그: {update_log_path()})")
+    if not _valid_digest(release.asset_digest):
+        raise UpdateError(
+            "릴리스 해시 정보가 없거나 형식이 달라서 중단했어. "
+            f"릴리스 페이지에서 직접 받아줘: {release.html_url or RELEASES_URL} "
+            f"(로그: {update_log_path()})")
+    if release.asset_size and (release.asset_size < 0
+                               or release.asset_size > MAX_DOWNLOAD_BYTES):
+        raise UpdateError(
+            "릴리스 파일 크기가 상한을 넘어서 중단했어. "
+            f"({release.asset_size}>{MAX_DOWNLOAD_BYTES}바이트 · "
+            f"로그: {update_log_path()})")
     candidates = []
     for folder in (dest_dir,
                    tempfile.gettempdir() if fallback_dir is None
@@ -429,7 +488,7 @@ def _restart_env() -> dict:
     return env
 
 
-def _launch(exe_path: str, popen=None) -> None:
+def _launch(exe_path: str, popen=None):
     run = popen or subprocess.Popen
     kwargs = {"cwd": os.path.dirname(os.path.abspath(exe_path)) or ".",
               "env": _restart_env(),
@@ -439,7 +498,24 @@ def _launch(exe_path: str, popen=None) -> None:
         kwargs["creationflags"] = (
             getattr(subprocess, "DETACHED_PROCESS", 0)
             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-    run([exe_path], **kwargs)
+    return run([exe_path], **kwargs)
+
+
+def _launch_died_immediately(proc, wait_seconds=2.0, sleep=None) -> bool:
+    """새 프로세스가 뜨자마자 죽었는지 짧게 지켜본다.
+
+    poll()이 없는 가짜 실행 객체(테스트 등)는 살아 있는 것으로 본다.
+    """
+    poll = getattr(proc, "poll", None)
+    if not callable(poll) or not wait_seconds or wait_seconds <= 0:
+        return False
+    wait = sleep or time.sleep
+    deadline_steps = max(1, int(wait_seconds / 0.1))
+    for _ in range(deadline_steps):
+        if poll() is not None:
+            return True
+        wait(0.1)
+    return poll() is not None
 
 
 def _move_new_file(new_exe: str, target: str) -> None:
@@ -463,22 +539,32 @@ def _move_new_file(new_exe: str, target: str) -> None:
     _remove_quietly(new_exe)
 
 
-def _rename_current_to_backup(current: str,
-                              backup_dir: Optional[str] = None) -> str:
-    """실행 중인 지금 파일을 임시 폴더 백업으로 치운다. 다른 드라이브면 옆자리."""
+def _rename_to_backup(path: str,
+                      backup_dir: Optional[str] = None) -> str:
+    """파일을 임시 폴더 백업으로 치운다. 다른 드라이브면 옆자리 고유 이름.
+
+    옆자리 폴백도 ``kazena-helper-old-<uuid>.exe`` 고유 이름을 써서,
+    기존 파일을 묻지 않고 지우거나 덮지 않는다.
+    """
     folder = backup_dir or tempfile.gettempdir()
     backup = os.path.join(folder, f"{BACKUP_PREFIX}{uuid.uuid4().hex}.exe")
     try:
         os.makedirs(folder, exist_ok=True)
-        os.rename(current, backup)
+        os.rename(path, backup)
         return backup
     except OSError as exc:
         _log(f"backup to temp failed dir={folder} "
              f"error={_error_detail(exc)}; falling back beside exe")
-    backup = current + ".old.exe"
-    _remove_quietly(backup)
-    os.rename(current, backup)
+    backup = os.path.join(
+        os.path.dirname(os.path.abspath(path)),
+        f"{BACKUP_PREFIX}{uuid.uuid4().hex}.exe")
+    os.rename(path, backup)
     return backup
+
+
+def _rename_current_to_backup(current: str,
+                              backup_dir: Optional[str] = None) -> str:
+    return _rename_to_backup(current, backup_dir=backup_dir)
 
 
 def _restore_backup(backup: str, current: str) -> None:
@@ -491,10 +577,19 @@ def _restore_backup(backup: str, current: str) -> None:
 
 
 def replace_and_restart(new_exe: str, current_exe: Optional[str] = None,
-                        popen=None, backup_dir: Optional[str] = None) -> str:
-    """새 파일을 제자리에 넣고 바로 다시 실행한다. 실패하면 원래대로 되돌린다."""
+                        popen=None, backup_dir: Optional[str] = None,
+                        launch_wait_seconds: float = 2.0,
+                        sleep=None) -> str:
+    """새 파일을 제자리에 넣고 바로 다시 실행한다. 실패하면 원래대로 되돌린다.
+
+    복사본으로 실행 중이라 정식 이름 자리가 따로 있으면, 그 자리에 있던
+    기존 파일도 백업해 두고 실패 시 함께 되돌린다. 새 버전이 뜨자마자
+    죽은 경우도 실패로 보고 롤백한다.
+    """
     current = os.path.abspath(current_exe or current_exe_path())
     target = target_exe_path(current)
+    same_place = os.path.normcase(target) == os.path.normcase(current)
+    canonical_target = target
     _log(f"replace start current={current} target={target} new={new_exe}")
     try:
         backup = _rename_current_to_backup(current, backup_dir=backup_dir)
@@ -502,40 +597,70 @@ def replace_and_restart(new_exe: str, current_exe: Optional[str] = None,
         raise UpdateError(
             "지금 파일을 치울 수 없어서 업데이트를 중단했어. "
             f"(원인: {_error_detail(exc)} · 로그: {update_log_path()})") from exc
-    try:
+
+    target_backup = None
+    if not same_place and os.path.exists(target):
         try:
-            _move_new_file(new_exe, target)
-        except OSError:
-            if os.path.normcase(target) == os.path.normcase(current):
-                raise
-            _move_new_file(new_exe, current)
-            target = current
-    except OSError as exc:
+            target_backup = _rename_to_backup(target, backup_dir=backup_dir)
+        except OSError as exc:
+            try:
+                _restore_backup(backup, current)
+            except OSError as rollback_exc:
+                _log(f"rollback failed: {rollback_exc!r}")
+            raise UpdateError(
+                "정식 이름 파일을 백업할 수 없어서 업데이트를 중단했어. "
+                f"(원인: {_error_detail(exc)} · 로그: {update_log_path()})") from exc
+
+    def rollback(placed_target=None):
+        if placed_target:
+            _remove_quietly(placed_target)
         try:
             _restore_backup(backup, current)
         except OSError as rollback_exc:
             _log(f"rollback failed: {rollback_exc!r}")
+        if target_backup:
+            try:
+                _restore_backup(target_backup, canonical_target)
+            except OSError as rollback_exc:
+                _log(f"target rollback failed: {rollback_exc!r}")
+
+    placed = None
+    try:
+        try:
+            _move_new_file(new_exe, target)
+            placed = target
+        except OSError:
+            if same_place:
+                raise
+            _move_new_file(new_exe, current)
+            placed = current
+            target = current
+    except OSError as exc:
+        rollback(placed)
         raise UpdateError(
             "새 파일을 제자리에 넣을 수 없어서 업데이트를 중단했어. "
             f"(원인: {_error_detail(exc)} · 로그: {update_log_path()})") from exc
     try:
-        _launch(target, popen=popen)
+        proc = _launch(target, popen=popen)
+        if _launch_died_immediately(proc, launch_wait_seconds, sleep=sleep):
+            raise OSError("새 버전이 뜨자마자 종료됨")
     except Exception as exc:
-        _remove_quietly(target)
-        try:
-            _restore_backup(backup, current)
-        except OSError as rollback_exc:
-            _log(f"rollback failed: {rollback_exc!r}")
+        rollback(placed)
         raise UpdateError(
             "새 버전을 실행할 수 없어서 업데이트를 중단했어. "
             f"(원인: {_error_detail(exc)} · 로그: {update_log_path()})") from exc
-    _log(f"launched ok target={target} backup={backup}")
+    _log(f"launched ok target={target} backup={backup} "
+         f"target_backup={target_backup}")
     return target
 
 
 def _cleanup_targets(current: str) -> list:
+    """확실히 이 프로그램이 만든 임시 파일만 정리 대상으로 삼는다.
+
+    복사본 EXE(Kazena-Helper (2).exe), 정식 이름 파일, .old.exe 같은
+    사용자 백업으로 보이는 파일은 지우지 않는다.
+    """
     folder = os.path.dirname(current)
-    current_name = os.path.basename(current)
     targets = []
 
     def add(path):
@@ -545,33 +670,14 @@ def _cleanup_targets(current: str) -> list:
                 os.path.abspath(item).lower() for item in targets]:
             targets.append(path)
 
-    try:
-        names = os.listdir(folder)
-    except OSError:
-        names = []
-    for name in names:
-        if name.lower() == current_name.lower():
+    for base in (folder, tempfile.gettempdir()):
+        try:
+            names = os.listdir(base)
+        except OSError:
             continue
-        if _is_leftover_name(name):
-            add(os.path.join(folder, name))
-        elif _is_app_exe_name(name):
-            # 정식 이름 파일은 새로 받아 둔 최신일 수 있어 지우지 않는다.
-            if name.lower() == ASSET_NAME.lower():
-                continue
-            add(os.path.join(folder, name))
-        elif name.startswith(ASSET_NAME + ".kazena-update-") \
-                and name.endswith(".tmp"):
-            add(os.path.join(folder, name))
-    for name in (ASSET_NAME + ".old.exe", current_name + ".old.exe",
-                 ASSET_NAME + ".update.tmp"):
-        if os.path.exists(os.path.join(folder, name)):
-            add(os.path.join(folder, name))
-    try:
-        for name in os.listdir(tempfile.gettempdir()):
-            if name.startswith(BACKUP_PREFIX) and name.endswith(".exe"):
-                add(os.path.join(tempfile.gettempdir(), name))
-    except OSError:
-        pass
+        for name in names:
+            if _is_leftover_name(name):
+                add(os.path.join(base, name))
     return targets
 
 
@@ -595,7 +701,10 @@ def _try_remove(path: str):
 
 def cleanup_leftovers(exe_path: Optional[str] = None, retries: int = 1,
                       delay=2.0, sleep=None) -> list:
-    """업데이트 찌꺼기와 복사본을 정리한다. 실행 중인 파일은 지우지 않는다."""
+    """이 프로그램이 만든 업데이트 임시 파일만 정리한다.
+
+    복사본 EXE와 사용자 백업으로 보이는 파일은 지우지 않는다.
+    """
     if exe_path is None:
         if not is_frozen():
             return []
@@ -621,15 +730,23 @@ def cleanup_leftovers(exe_path: Optional[str] = None, retries: int = 1,
 
 
 def cleanup_leftovers_async(exe_path: Optional[str] = None,
-                            retries: int = 40, delay=None):
-    """정리를 백그라운드에서 오래 재시도한다. 시작 화면은 막지 않는다."""
+                            retries: int = 40, delay=None,
+                            initial_delay: float = 30.0, sleep=None):
+    """정리를 백그라운드에서 오래 재시도한다. 시작 화면은 막지 않는다.
+
+    업데이트 직후 새 버전이 바로 죽는 경우에 대비해, 백업 임시 파일은
+    시작 후 initial_delay초가 지나기 전에는 지우지 않는다.
+    """
     if exe_path is None and not is_frozen():
         return None
     if delay is None:
         delay = lambda attempt: 2.0 if attempt < 15 else 30.0  # noqa: E731
+    wait = sleep or time.sleep
 
     def work():
         try:
+            if initial_delay and initial_delay > 0:
+                wait(initial_delay)
             cleanup_leftovers(exe_path, retries=retries, delay=delay)
         except Exception as exc:
             _log(f"cleanup async failed error={_error_detail(exc)}")

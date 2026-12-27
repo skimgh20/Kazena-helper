@@ -21,7 +21,27 @@ object DataValidator {
     private const val ROAD2027MAP_UNTIL = "2026-12-31T23:59:59+09:00"
     private val COUNT_SUFFIX = Regex("\\s*[x×*]\\s*\\d+\\s*$")
 
-    private fun isStr(value: Any?): Boolean = value is String && value.isNotBlank()
+    // 개수·길이 상한(원격 데이터 DoS 방어). 현재 데이터(전투원 42명, 최대 문자열 157자)보다
+    // 훨씬 넉넉하게 잡아 정상 갱신은 막지 않는다.
+    const val MAX_ITEMS = 500
+    const val MAX_STRING_LENGTH = 2000
+    const val MAX_LIST_ITEM_LENGTH = 1000
+    const val MAX_ERRORS = 100
+
+    private fun isStr(value: Any?): Boolean =
+        value is String && value.isNotBlank() && value.length <= MAX_STRING_LENGTH
+
+    private fun checkObjectSize(errors: MutableList<String>, where: String, value: JSONObject?) {
+        if (value != null && value.length() > MAX_ITEMS) {
+            errors.add("$where: 항목이 너무 많음 (${value.length()} > $MAX_ITEMS)")
+        }
+    }
+
+    private fun checkArraySize(errors: MutableList<String>, where: String, value: JSONArray?) {
+        if (value != null && value.length() > MAX_ITEMS) {
+            errors.add("$where: 항목이 너무 많음 (${value.length()} > $MAX_ITEMS)")
+        }
+    }
 
     fun isIsoDate(value: Any?): Boolean {
         if (value !is String || value.length != 10) return false
@@ -49,12 +69,13 @@ object DataValidator {
             return emptyList()
         }
         if (!allowEmpty && value.length() == 0) errors.add("$where: 비어 있음")
+        checkArraySize(errors, where, value)
         val out = ArrayList<String>()
         val seen = HashSet<String>()
-        for (i in 0 until value.length()) {
+        for (i in 0 until minOf(value.length(), MAX_ITEMS)) {
             val item = value.opt(i)
-            if (item !is String || item.isBlank()) {
-                errors.add("$where: 빈 문자열이거나 문자열이 아님 ($item)")
+            if (item !is String || item.isBlank() || item.length > MAX_LIST_ITEM_LENGTH) {
+                errors.add("$where: 빈 문자열이거나 문자열이 아니거나 너무 김")
                 continue
             }
             if (!seen.add(item)) {
@@ -136,6 +157,9 @@ object DataValidator {
             for (job in jobRole.keys()) if (!byJob.has(job)) errors.add("combatants_by_job: 직업 '$job' 목록 누락")
         }
         val rosterSet = roster.toSet()
+        if (roster.size > MAX_ITEMS) errors.add("전투원이 너무 많음 (${roster.size} > $MAX_ITEMS)")
+        checkObjectSize(errors, "job_role", jobRole)
+        checkObjectSize(errors, "combatants_by_job", byJob)
 
         checkStringList(errors, "unreleased", payload.opt("unreleased"), allowEmpty = true)
 
@@ -149,6 +173,8 @@ object DataValidator {
                 if (!isStr(grade) || rank !is Number) errors.add("tier_order: 잘못된 항목 '$grade': $rank")
             }
         }
+        checkObjectSize(errors, "tier", tier)
+        checkObjectSize(errors, "tier_order", tierOrder)
         if (tier != null) {
             for (name in tier.keys()) {
                 val grade = tier.opt(name)
@@ -160,6 +186,7 @@ object DataValidator {
         }
 
         val notes = optObject(payload, "notes") ?: run { errors.add("notes: 객체가 아님"); null }
+        checkObjectSize(errors, "notes", notes)
         if (notes != null) {
             for (name in notes.keys()) {
                 if (name !in rosterSet) errors.add("notes: 로스터에 없는 전투원 '$name'")
@@ -172,7 +199,8 @@ object DataValidator {
         }
         val comboNames = HashSet<String>()
         if (combos != null) {
-            for (idx in 0 until combos.length()) {
+            checkArraySize(errors, "combos", combos)
+            for (idx in 0 until minOf(combos.length(), MAX_ITEMS)) {
                 val where = "combos[$idx]"
                 val combo = combos.opt(idx) as? JSONObject
                 if (combo == null) { errors.add("$where: 객체가 아님"); continue }
@@ -191,7 +219,8 @@ object DataValidator {
         val presets = optArray(payload, "party_presets") ?: run { errors.add("party_presets: 목록이 아님"); null }
         val presetNames = HashSet<String>()
         if (presets != null) {
-            for (idx in 0 until presets.length()) {
+            checkArraySize(errors, "presets", presets)
+            for (idx in 0 until minOf(presets.length(), MAX_ITEMS)) {
                 val where = "party_presets[$idx]"
                 val preset = presets.opt(idx) as? JSONObject
                 if (preset == null) { errors.add("$where: 객체가 아님"); continue }
@@ -204,6 +233,7 @@ object DataValidator {
         }
 
         val verdict = optObject(payload, "reroll_verdict") ?: run { errors.add("reroll_verdict: 객체가 아님"); null }
+        checkObjectSize(errors, "reroll_verdict", verdict)
         if (verdict != null) {
             for (name in verdict.keys()) {
                 if (name !in rosterSet) errors.add("reroll_verdict: 로스터에 없는 전투원 '$name'")
@@ -307,7 +337,9 @@ object DataValidator {
             }
         }
 
+        checkObjectSize(errors, "cards.combatant_cards", combatantCards)
         val aliases = optObject(payload, "card_aliases") ?: run { errors.add("card_aliases: 객체가 아님"); null }
+        checkObjectSize(errors, "card_aliases", aliases)
         if (aliases != null) {
             for (alias in aliases.keys()) {
                 val canonical = aliases.opt(alias)
@@ -320,7 +352,8 @@ object DataValidator {
         val coupons = optArray(payload, "coupons") ?: run { errors.add("coupons: 목록이 아님"); null }
         val couponCodes = HashSet<String>()
         if (coupons != null) {
-            for (idx in 0 until coupons.length()) {
+            checkArraySize(errors, "coupons", coupons)
+            for (idx in 0 until minOf(coupons.length(), MAX_ITEMS)) {
                 val where = "coupons[$idx]"
                 val coupon = coupons.opt(idx) as? JSONObject
                 if (coupon == null) { errors.add("$where: 객체가 아님"); continue }
@@ -345,7 +378,8 @@ object DataValidator {
         val pickups = optArray(payload, "pickups") ?: run { errors.add("pickups: 목록이 아님"); null }
         val pickupIds = HashSet<String>()
         if (pickups != null) {
-            for (idx in 0 until pickups.length()) {
+            checkArraySize(errors, "pickups", pickups)
+            for (idx in 0 until minOf(pickups.length(), MAX_ITEMS)) {
                 val where = "pickups[$idx]"
                 val pickup = pickups.opt(idx) as? JSONObject
                 if (pickup == null) { errors.add("$where: 객체가 아님"); continue }
@@ -366,7 +400,8 @@ object DataValidator {
         val events = optArray(payload, "events") ?: run { errors.add("events: 목록이 아님"); null }
         val eventIds = HashSet<String>()
         if (events != null) {
-            for (idx in 0 until events.length()) {
+            checkArraySize(errors, "events", events)
+            for (idx in 0 until minOf(events.length(), MAX_ITEMS)) {
                 val where = "events[$idx]"
                 val event = events.opt(idx) as? JSONObject
                 if (event == null) { errors.add("$where: 객체가 아님"); continue }
@@ -383,6 +418,6 @@ object DataValidator {
                 if (event.has("optional") && event.opt("optional") !is Boolean) errors.add("$where.optional: true/false 여야 함")
             }
         }
-        return errors
+        return errors.take(MAX_ERRORS)
     }
 }

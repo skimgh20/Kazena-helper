@@ -191,14 +191,20 @@ def validate_payload(payload):
         else:
             combo_names.add(name)
         members = _check_string_list(errors, f"{where}.members", combo.get("members"))
+        # alternatives/note가 없으면 화면·로직이 KeyError로 죽을 수 있어
+        # 누락 자체를 거부한다(빈 목록·빈 문자열은 허용).
+        if "alternatives" not in combo:
+            errors.append(f"{where}.alternatives: 키 누락")
         alts = _check_string_list(errors, f"{where}.alternatives",
-                                  combo.get("alternatives", []), allow_empty=True)
+                                  combo.get("alternatives"), allow_empty=True)
         for member in members + alts:
             if member not in roster_set:
                 errors.append(f"{where}: 로스터에 없는 전투원 {member!r}")
         if set(members) & set(alts):
             errors.append(f"{where}: members와 alternatives가 겹침")
-        if not isinstance(combo.get("note", ""), str):
+        if "note" not in combo:
+            errors.append(f"{where}.note: 키 누락")
+        elif not isinstance(combo.get("note"), str):
             errors.append(f"{where}.note: 문자열이 아님")
 
     presets = payload.get("party_presets")
