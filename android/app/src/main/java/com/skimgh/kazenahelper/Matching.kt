@@ -2,9 +2,9 @@ package com.skimgh.kazenahelper
 
 /**
  * 인식 텍스트에서 전투원·카드 이름 매칭 + 선택지 순위 매기기.
- * PC `kazena_helper/matching.py` 의 규칙을 그대로 옮겼다.
- * 원칙: 근거가 없으면 미확인이라고 표시한다. 점수는 확인된 데이터
- * (티어/리세 판정/세이브 데이터 추천/보유 맥락)에서만 나온다.
+ * PC `kazena_helper/matching.py` 의 규칙을 그대로 옮겼다 (v0.4.3·v0.4.4 포함).
+ * 원칙: 근거가 없으면 미확인이라고 표시한다. 이름 데이터가 없는 선택지는
+ * 효과 문구로 비교하되 등급 데이터 미확인이라고 표시한다.
  */
 object Matching {
 
@@ -115,7 +115,7 @@ object Matching {
     }
 
     data class Choice(
-        val kind: String, // "전투원" | "카드"
+        val kind: String, // "전투원" | "카드" | "효과 비교"
         val name: String,
         val score: Int,
         val reasons: List<String>,
@@ -227,6 +227,181 @@ object Matching {
         )
     }
 
+
+    const val CHOICE_SEPARATOR = "---선택지---"
+
+    // 운명·장비·이벤트처럼 이름 데이터가 없는 선택지는 효과 문구로 비교한다.
+    // 점수는 문구에 적힌 효과의 상대 비교용이며, 카드 자체 등급 데이터가 아니다.
+    private data class EffectRule(val pattern: Regex, val points: Int, val reason: String)
+
+    private val EFFECT_RULES = listOf(
+        EffectRule(Regex("비용[이가은는]?\\s*0|코스트\\s*0|비용\\s*0[이가]"), 40, "비용 0 효과"),
+        EffectRule(Regex("비용[이가은는]?\\s*(줄|감소|낮아)"), 25, "비용 감소 효과"),
+        EffectRule(Regex("비용[이가은는]?\\s*\\d+\\s*(증가|늘어|올라)|비용\\s*증가|페널티"), -35, "비용 증가 페널티"),
+        EffectRule(Regex("(운명|카드|갈래)\\s*\\d+\\s*(개|장|갈래)?\\s*중\\s*1\\s*(개|장|갈래)?\\s*(선택|획득)?"), 30, "여러 개 중 1개 고르는 선택권"),
+        EffectRule(Regex("희귀\\s*운명"), 25, "희귀 운명 획득"),
+        EffectRule(Regex("전설\\s*(장비|카드|운명)"), 25, "전설 등급 보상"),
+        EffectRule(Regex("희귀\\s*[~\\-–]\\s*전설[^.\\n]{0,10}장비|장비\\s*(획득|얻)"), 30, "장비 획득"),
+        EffectRule(Regex("카드\\s*\\d*\\s*장\\s*제거|선택\\s*카드\\s*제거"), 18, "카드 제거 (덱 압축)"),
+        EffectRule(Regex("스트레스\\s*\\d*\\s*감소"), 8, "스트레스 감소"),
+        EffectRule(Regex("열정\\s*약점|약점\\s*\\d+"), 6, "약점 부여"),
+        EffectRule(Regex("잔불"), 5, "잔불 부여"),
+        EffectRule(Regex("주사위|확률|성공\\s*시|실패\\s*시"), -40, "확률·조건부라 실패하면 날아감"),
+        EffectRule(Regex("드로우|카드[를을]?\\s*\\d*\\s*장\\s*(뽑|드로우)"), 20, "드로우 효과"),
+        EffectRule(Regex("(AP|행동력)[이가은는]?\\s*\\d*\\s*(획득|회복|증가|얻)"), 25, "행동력(AP) 이득"),
+        EffectRule(Regex("에고\\s*포인트"), 15, "에고 포인트 이득"),
+        EffectRule(Regex("사기\\s*\\d+"), 8, "사기 이득"),
+        EffectRule(Regex("이벤트\\s*\\[?.*\\]?\\s*발생"), 5, "이벤트 발생 (결과 미확인)")
+    )
+
+    /** OCR 텍스트를 선택지 단위로 나눈다. 3칸 분할 OCR은 CHOICE_SEPARATOR 로 칸을 구분한다. */
+    fun splitChoiceSegments(text: String): List<String> {
+        val parts = when {
+            text.contains(CHOICE_SEPARATOR) -> text.split(CHOICE_SEPARATOR)
+            text.contains("\n\n") -> text.split("\n\n")
+            text.contains(" / ") -> text.split(" / ")
+            else -> listOf(text)
+        }
+        return parts.map { it.trim() }.filter { it.isNotEmpty() }
+    }
+
+    // 카드 종류 표기. 이름이 아니라 분류라서 표시 이름으로 쓰면 안 된다.
+    private val TYPE_WORDS = setOf(
+        "스킬", "공격", "강화", "기본공격", "기본 공격", "방어", "치유",
+        "소멸", "개전", "보관", "주도", "파종", "요리", "카드", "운명",
+        "장비", "이벤트", "번뜩임"
+    )
+    // 효과 설명 문장에 흔한 말. 이런 말이 든 줄은 이름이 아니라 설명이다.
+    private val EFFECT_WORDS = listOf(
+        "획득", "증가", "감소", "피해", "치유량", "실드", "드로우", "비용",
+        "발동", "대상에게", "아군", "자신의", "매 턴", "전투 시작", "선택 획득"
+    )
+
+    /** OCR 첫 줄이 이름으로 확실할 때만 돌려준다. 아니면 null (위치로 표시). */
+    private fun confidentName(segment: String): String? {
+        for (line in segment.lines()) {
+            val name = line.trim(' ', '[', ']', '(', ')', '·', '-', '」', '\'', '"')
+            if (name.isEmpty() || Regex("[0-9Xx]+").matches(name)) continue
+            // 첫 의미 있는 줄만 본다. 그 줄이 이름이 아니면 위치로 표시한다.
+            if (name in TYPE_WORDS || normalize(name) in TYPE_WORDS.map { normalize(it) }) return null
+            if (EFFECT_WORDS.any { it in name }) return null
+            // 한글·공백·콜론·중점·하이픈만 허용. 라틴/숫자/쉼표가 섞이면 깨진 조각.
+            if (!Regex("[가-힣][가-힣\\s:·\\-]*").matches(name)) return null
+            if (normalize(name).length < 3) return null
+            return name.take(24)
+        }
+        return null
+    }
+
+    private fun positionLabel(index: Int, total: Int, segment: String): String {
+        val pos = when (total) {
+            3 -> listOf("왼쪽", "가운데", "오른쪽")[index]
+            2 -> listOf("왼쪽", "오른쪽")[index]
+            else -> "${index + 1}번째"
+        }
+        // 카드 화면(코스트 숫자나 종류 표기가 있는 칸)은 '카드'로 부른다.
+        val isCard = Regex("^\\s*[0-9Xx]\\s*$|스킬|공격|강화|기본공격", RegexOption.MULTILINE)
+            .containsMatchIn(segment)
+        return "$pos ${if (isCard) "카드" else "선택지"}"
+    }
+
+    private fun segmentName(segment: String, index: Int, total: Int): String {
+        val label = positionLabel(index, total, segment)
+        val name = confidentName(segment)
+        return if (name != null) "$label · $name" else label
+    }
+
+    /** 효과 문구 점수. 근거 키워드가 하나도 없으면 null. */
+    private fun effectChoice(segment: String, index: Int, total: Int): Choice? {
+        var score = 0.0
+        val reasons = ArrayList<String>()
+        var matched = false
+        for (rule in EFFECT_RULES) {
+            if (rule.pattern.containsMatchIn(segment)) {
+                score += rule.points
+                reasons.add(rule.reason)
+                matched = true
+            }
+        }
+        // % 수치: 피해·치유·실드 증가는 수치에 비례하되 상한을 둔다.
+        for (m in Regex("(피해|치유|실드|보호막|회복)[^%\\n]{0,20}?(\\d+)\\s*%").findAll(segment)) {
+            val value = m.groupValues[2].toInt()
+            score += minOf(value, 60) * 0.6
+            reasons.add("${m.groupValues[1]} ${value}% 효과")
+            matched = true
+        }
+        // % 없이 피해 수치만 있는 공격 카드(예: 피해 266%).
+        if (reasons.none { "피해" in it && "%" in it }) {
+            val m = Regex("피해\\s*(\\d+)\\s*%").find(segment)
+            if (m != null) {
+                val value = m.groupValues[1].toInt()
+                score += minOf(value, 300) * 0.08
+                reasons.add("피해 ${value}% 카드")
+                matched = true
+            }
+        }
+        // 크레딧은 보조 재화라 낮게 본다. 조건부(모을 시)는 더 낮게.
+        val credit = Regex("(\\d+)\\s*크레딧|크레딧\\s*(\\d+)").find(segment)
+        if (credit != null) {
+            val value = (credit.groupValues[1].ifEmpty { credit.groupValues[2] }).toInt()
+            val conditional = "모을" in segment || "모으면" in segment
+            score += minOf(value / 25.0, 8.0) * (if (conditional) 0.3 else 1.0)
+            reasons.add("크레딧 $value ${if (conditional) "조건부 " else ""}획득")
+            matched = true
+        }
+        // 카드 비용 표기(첫 줄 숫자): 0코스트는 가볍게 +, 높은 코스트는 가볍게 -.
+        val first = segment.trim().lines().firstOrNull()?.trim() ?: ""
+        if (first == "0") {
+            score += 12
+            reasons.add("0코스트 카드")
+            matched = true
+        } else if (Regex("[3-9]").matches(first)) {
+            score -= 6
+            reasons.add("${first}코스트라 무거움")
+            matched = true
+        }
+        if (!matched) return null
+        reasons.add("효과 문구 기준 비교 (등급 데이터 미확인)")
+        return Choice(
+            kind = "효과 비교",
+            name = segmentName(segment, index, total),
+            score = Math.round(score).toInt(),
+            reasons = reasons,
+            exact = true,
+            known = true
+        )
+    }
+
+    private fun rankEffectChoices(text: String): RankResult? {
+        val segments = splitChoiceSegments(text)
+        val choices = ArrayList<Choice>()
+        for ((i, segment) in segments.withIndex()) {
+            val choice = effectChoice(segment, i, segments.size)
+            if (choice != null) choices.add(choice)
+        }
+        if (choices.isEmpty()) return null
+        choices.sortByDescending { it.score }
+        val top = choices[0]
+        if (top.score <= 0) {
+            return RankResult(
+                choices, null,
+                "효과 문구로 비교했지만 전부 페널티·조건부라 1순위를 권할 수 없어 (미확인)."
+            )
+        }
+        val tied = choices.filter { it.score == top.score }
+        if (tied.size > 1) {
+            val names = tied.joinToString(", ") { it.name }
+            return RankResult(
+                choices, null,
+                "$names 효과 점수가 같아 하나로 못 정했어. 파티·AP 상황을 보고 골라줘."
+            )
+        }
+        return RankResult(
+            choices, top,
+            "이름 데이터가 없는 선택지라 효과 문구로 비교했어. 등급 데이터는 미확인이라 절대값이 아니야."
+        )
+    }
+
     /**
      * 인식 텍스트 속 선택지들을 비교해 순위를 매긴다.
      * targets: 체크리스트에 담아 둔 전투원·카드 이름 (있으면 이유에 표시만 하고 점수는 그대로).
@@ -265,6 +440,15 @@ object Matching {
         for (m in deduped) choices.add(cardChoice(m, data.cardInfo, targets))
         choices.sortWith(compareByDescending<Choice> { it.score }.thenBy { it.name })
 
+        if (choices.isEmpty() || choices.none { it.known }) {
+            // 이름 데이터가 없는 운명·장비·이벤트 선택지는 효과 문구로 비교한다.
+            // 번뜩임처럼 같은 카드 이름만 있고 추천 근거가 없을 때도 마찬가지다.
+            if (splitChoiceSegments(text).size >= 2 || choices.isEmpty()) {
+                val effectResult = rankEffectChoices(text)
+                if (effectResult != null && effectResult.pick != null) return effectResult
+                if (choices.isEmpty() && effectResult != null) return effectResult
+            }
+        }
         if (choices.isEmpty()) {
             return RankResult(choices, null, "알려진 전투원·카드 이름을 찾지 못했어. 인식 원문을 확인해줘 (미확인).")
         }

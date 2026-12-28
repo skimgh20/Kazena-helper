@@ -66,7 +66,8 @@ object SlotOcr {
             for (region in threeSlotRegions(width, height, overlap)) {
                 texts.add(ocrRegion(region))
             }
-            texts.joinToString("\n")
+            // 칸 경계를 구분자로 남겨 선택지별 효과 비교가 가능하게 한다 (PC ocr.py 와 동일).
+            texts.joinToString("\n" + Matching.CHOICE_SEPARATOR + "\n")
         } catch (e: Exception) {
             null // 분할 인식 실패 → 전체 화면으로 재시도
         }

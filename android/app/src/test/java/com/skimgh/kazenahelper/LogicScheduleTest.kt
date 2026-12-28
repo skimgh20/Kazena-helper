@@ -218,7 +218,11 @@ class LogicScheduleTest {
         }, { it.contains("베로니카") })
         assertTrue(result.usedSplit)
         assertEquals(listOf(2, 2, 2), calls)
-        assertEquals("베로니카\n베로니카\n베로니카", result.text)
+        assertEquals(
+            "베로니카\n" + Matching.CHOICE_SEPARATOR + "\n베로니카\n" +
+                Matching.CHOICE_SEPARATOR + "\n베로니카",
+            result.text
+        )
     }
 
     @Test

@@ -45,7 +45,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         /** 앱 시작 시 백그라운드 자동 동기화(하루 1회). 단위 테스트에서는 끈다. */
         var autoSyncEnabled: Boolean = true
-        const val VERSION_FALLBACK = "1.0.2"
+        const val VERSION_FALLBACK = "1.0.3"
         const val PREFS_AUTO_SYNC = "kazena_auto_sync"
         const val KEY_AUTO_SYNC_ENABLED = "enabled"
         const val KEY_AUTO_SYNC_LAST_DAY = "last_day"

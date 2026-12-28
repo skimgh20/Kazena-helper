@@ -1,15 +1,15 @@
-# 카제나 헬퍼 모바일 (Android) v1.0.2
+# 카제나 헬퍼 모바일 (Android) v1.0.3
 
 카오스 제로 나이트메어 판단 보조 앱. **100% 읽기 전용** — 화면을 읽고 판단만 보여준다.
 게임 조작·터치 주입·접근성 서비스·메모리 읽기·입력 자동화는 하지 않는다.
 
-PC(`카제나 헬퍼 v0.4.2`)와 **같은 `game_data.json` 한 파일**을 쓰고, 같은 매칭·순위·D-Day 규칙을 쓴다.
+PC(`카제나 헬퍼 v0.4.4`)와 **같은 `game_data.json` 한 파일**을 쓰고, 같은 매칭·순위·D-Day 규칙을 쓴다.
 
 | 항목 | 값 |
 | --- | --- |
 | 앱 이름 | `카제나 헬퍼 모바일` |
 | 패키지명 | `com.skimgh.kazenahelper` |
-| 버전 | `1.0.2` (`versionCode 3`) |
+| 버전 | `1.0.3` (`versionCode 4`) |
 | 최소 / 대상 | Android 8.0 (API 26) / Android 14 (API 34) |
 | 언어 | Kotlin 1.9.24 · AGP 8.5.2 · Gradle 8.7 · JDK 17 |
 | OCR | Google ML Kit 한국어 번들 모델(`com.google.mlkit:text-recognition-korean:16.0.1`) — 온디바이스·오프라인 |
