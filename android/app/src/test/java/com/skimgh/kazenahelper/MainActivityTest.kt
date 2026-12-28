@@ -104,7 +104,7 @@ class MainActivityTest {
 
     @Test
     fun appStringResourcesStayNeutral() {
-        val forbidden = listOf("관형", "달래", "까망이", "뮤즈", "이관형", "010-2715")
+        val forbidden = listOf("달래", "까망이", "뮤즈")
         val ids = listOf(
             R.string.app_name, R.string.overlay_channel_name, R.string.overlay_notification_title,
             R.string.overlay_notification_text, R.string.overlay_notification_stop
@@ -112,6 +112,7 @@ class MainActivityTest {
         for (id in ids) {
             val value = context.getString(id)
             for (word in forbidden) assertFalse("금지 문자열 '$word' in $value", value.contains(word))
+            assertNull("금지 문자열(개인정보) in $value", PrivacyCheck.findForbidden(value))
         }
         assertEquals("카제나 헬퍼 모바일", context.getString(R.string.app_name))
     }
@@ -359,9 +360,10 @@ class MainActivityTest {
         for (tab in 0..3) {
             clickTab(activity, tab)
             val texts = allViews(activity.window.decorView).filterIsInstance<TextView>().joinToString("\n") { it.text.toString() }
-            for (word in listOf("관형", "달래", "까망이", "뮤즈", "이관형")) {
+            for (word in listOf("달래", "까망이", "뮤즈")) {
                 assertFalse("탭 $tab 에 금지 문자열 '$word'", texts.contains(word))
             }
+            assertNull("탭 $tab 에 금지 문자열(개인정보)", PrivacyCheck.findForbidden(texts))
         }
     }
 }

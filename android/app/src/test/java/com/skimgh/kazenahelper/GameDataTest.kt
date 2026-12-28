@@ -372,11 +372,13 @@ class GameDataTest {
 
     @Test
     fun bundledDataHasNoPersonalStrings() {
-        val forbidden = listOf("관형", "달래", "까망이", "뮤즈", "이관형", "010-2715", "leegwanhyeong")
+        val forbidden = listOf("달래", "까망이", "뮤즈")
         for (word in forbidden) {
             assertFalse("금지 문자열: $word", rawText.contains(word))
         }
+        assertNull("금지 문자열(개인정보): 게임 데이터", PrivacyCheck.findForbidden(rawText))
         val manifestRaw = context.assets.open(DataRepository.ASSET_MANIFEST).use { String(it.readBytes(), Charsets.UTF_8) }
-        for (word in forbidden) assertFalse(manifestRaw.contains(word))
+        for (word in forbidden) assertFalse("금지 문자열: $word", manifestRaw.contains(word))
+        assertNull("금지 문자열(개인정보): 매니페스트", PrivacyCheck.findForbidden(manifestRaw))
     }
 }
