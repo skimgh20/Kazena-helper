@@ -197,7 +197,12 @@ _EFFECT_RULES = [
     (r"(운명|카드|갈래)\s*\d+\s*(개|장|갈래)?\s*중\s*1\s*(개|장|갈래)?\s*(선택|획득)?", 30, "여러 개 중 1개 고르는 선택권"),
     (r"희귀\s*운명", 25, "희귀 운명 획득"),
     (r"전설\s*(장비|카드|운명)", 25, "전설 등급 보상"),
-    (r"주사위|확률|성공\s*시|실패\s*시", -25, "확률·조건부라 실패하면 날아감"),
+    (r"희귀\s*[~\-–]\s*전설[^.\n]{0,10}장비|장비\s*(획득|얻)", 30, "장비 획득"),
+    (r"카드\s*\d*\s*장\s*제거|선택\s*카드\s*제거", 18, "카드 제거 (덱 압축)"),
+    (r"스트레스\s*\d*\s*감소", 8, "스트레스 감소"),
+    (r"열정\s*약점|약점\s*\d+", 6, "약점 부여"),
+    (r"잔불", 5, "잔불 부여"),
+    (r"주사위|확률|성공\s*시|실패\s*시", -40, "확률·조건부라 실패하면 날아감"),
     (r"드로우|카드[를을]?\s*\d*\s*장\s*(뽑|드로우)", 20, "드로우 효과"),
     (r"(AP|행동력)[이가은는]?\s*\d*\s*(획득|회복|증가|얻)", 25, "행동력(AP) 이득"),
     (r"에고\s*포인트", 15, "에고 포인트 이득"),
@@ -224,16 +229,67 @@ def split_choice_segments(text):
     return [p.strip() for p in parts if p and p.strip()]
 
 
-def _segment_name(segment, index):
+# 카드 종류 표기. 이름이 아니라 분류라서 표시 이름으로 쓰면 안 된다.
+_TYPE_WORDS = {
+    "스킬", "공격", "강화", "기본공격", "기본 공격", "방어", "치유",
+    "소멸", "개전", "보관", "주도", "파종", "요리", "카드", "운명",
+    "장비", "이벤트", "번뜩임",
+}
+# 효과 설명 문장에 흔한 말. 이런 말이 든 줄은 이름이 아니라 설명이다.
+_EFFECT_WORDS = (
+    "획득", "증가", "감소", "피해", "치유량", "실드", "드로우", "비용",
+    "발동", "대상에게", "아군", "자신의", "매 턴", "전투 시작", "선택 획득",
+)
+
+
+def _confident_name(segment):
+    """OCR 첫 줄이 이름으로 확실할 때만 돌려준다. 아니면 None.
+
+    종류 표기(스킬/공격/강화 등), 깨진 OCR 조각(라틴 문자·쉼표 섞임),
+    효과 설명 문장은 이름으로 쓰지 않는다.
+    """
     for line in str(segment).splitlines():
-        name = line.strip(" []()·-")
-        # 비용 숫자만 있는 줄(카드 왼쪽 위 코스트)은 이름이 아니다.
-        if name and not re.fullmatch(r"[0-9Xx]+", name):
-            return name[:24]
-    return f"선택지 {index + 1}"
+        name = line.strip(" []()·-」」'\"")
+        if not name or re.fullmatch(r"[0-9Xx]+", name):
+            continue
+        # 첫 의미 있는 줄만 본다. 그 줄이 이름이 아니면 위치로 표시한다.
+        if name in _TYPE_WORDS or normalize(name) in {
+                normalize(w) for w in _TYPE_WORDS}:
+            return None
+        if any(w in name for w in _EFFECT_WORDS):
+            return None
+        # 한글·공백·콜론·중점·하이픈만 허용. 라틴/숫자/쉼표가 섞이면 깨진 조각.
+        if not re.fullmatch(r"[가-힣][가-힣\s:·\-]*", name):
+            return None
+        if len(normalize(name)) < 3:
+            return None
+        return name[:24]
+    return None
 
 
-def _effect_choice(segment, index):
+def _position_label(index, total, segment):
+    if total == 3:
+        pos = ("왼쪽", "가운데", "오른쪽")[index]
+    elif total == 2:
+        pos = ("왼쪽", "오른쪽")[index]
+    else:
+        pos = f"{index + 1}번째"
+    # 카드 화면(코스트 숫자나 종류 표기가 있는 칸)은 '카드'로 부른다.
+    text = str(segment or "")
+    is_card = bool(re.search(
+        r"^\s*[0-9Xx]\s*$|스킬|공격|강화|기본공격", text, re.M))
+    return f"{pos} {'카드' if is_card else '선택지'}"
+
+
+def _segment_name(segment, index, total=3):
+    label = _position_label(index, total, segment)
+    name = _confident_name(segment)
+    if name:
+        return f"{label} · {name}"
+    return label
+
+
+def _effect_choice(segment, index, total=3):
     """효과 문구 점수. 근거 키워드가 하나도 없으면 None."""
     text = str(segment or "")
     compact = normalize(text)
@@ -260,9 +316,9 @@ def _effect_choice(segment, index):
             reasons.append(f"피해 {value}% 카드")
             matched = True
     # 크레딧은 보조 재화라 낮게 본다. 조건부(모을 시)는 더 낮게.
-    m = re.search(r"(\d+)\s*크레딧", text)
+    m = re.search(r"(\d+)\s*크레딧|크레딧\s*(\d+)", text)
     if m:
-        value = int(m.group(1))
+        value = int(m.group(1) or m.group(2))
         conditional = "모을" in text or "모으면" in text
         score += min(value / 25, 8) * (0.3 if conditional else 1)
         reasons.append(f"크레딧 {value} {'조건부 ' if conditional else ''}획득")
@@ -281,7 +337,7 @@ def _effect_choice(segment, index):
         return None
     return {
         "kind": "효과 비교",
-        "name": _segment_name(segment, index),
+        "name": _segment_name(segment, index, total),
         "score": round(score, 1),
         "reasons": reasons + ["효과 문구 기준 비교 (등급 데이터 미확인)"],
         "exact": True,
@@ -293,7 +349,7 @@ def _rank_effect_choices(text):
     segments = split_choice_segments(text)
     choices = []
     for i, segment in enumerate(segments):
-        choice = _effect_choice(segment, i)
+        choice = _effect_choice(segment, i, len(segments))
         if choice is not None:
             choices.append(choice)
     if not choices:
@@ -364,11 +420,16 @@ def rank_choices(text, owned=(), card_info=None, targets=()):
     choices += [_card_choice(m, card_info, targets) for m in card_matches]
     choices.sort(key=lambda c: (-c["score"], c["name"]))
 
-    if not choices:
+    if not choices or not any(c["known"] for c in choices):
         # 이름 데이터가 없는 운명·장비·이벤트 선택지는 효과 문구로 비교한다.
-        effect_result = _rank_effect_choices(text)
-        if effect_result is not None:
-            return effect_result
+        # 번뜩임처럼 같은 카드 이름만 있고 추천 근거가 없을 때도 마찬가지다.
+        if len(split_choice_segments(text)) >= 2 or not choices:
+            effect_result = _rank_effect_choices(text)
+            if effect_result is not None and effect_result["pick"] is not None:
+                return effect_result
+            if not choices and effect_result is not None:
+                return effect_result
+    if not choices:
         return {
             "choices": [],
             "pick": None,

@@ -22,7 +22,7 @@ class EffectChoiceTest(unittest.TestCase):
             "매 턴 처음 발동하는 카드의 비용이 1 증가합니다",
         )
         self.assertIsNotNone(result["pick"])
-        self.assertEqual(result["pick"]["name"], "연주를 부탁한다")
+        self.assertTrue(result["pick"]["name"].endswith("연주를 부탁한다"))
 
     def test_cost_zero_beats_percent_and_credits(self):
         result = self.rank(
@@ -33,7 +33,7 @@ class EffectChoiceTest(unittest.TestCase):
             "777 크레딧을 모을 시 희귀 운명 1개를 획득합니다",
         )
         self.assertIsNotNone(result["pick"])
-        self.assertEqual(result["pick"]["name"], "기초 설계")
+        self.assertTrue(result["pick"]["name"].endswith("기초 설계"))
 
     def test_card_choice_beats_dice_and_event(self):
         result = self.rank(
@@ -42,7 +42,7 @@ class EffectChoiceTest(unittest.TestCase):
             "함선 안에 들어간다\n이벤트 [함선 잔해 인으로] 발생",
         )
         self.assertIsNotNone(result["pick"])
-        self.assertEqual(result["pick"]["name"], "돌아가려고 한다")
+        self.assertTrue(result["pick"]["name"].endswith("돌아가려고 한다"))
 
     def test_card_reward_costs_compared(self):
         # Lee 화면: 카드 보상 3장, 비용 0/X/2, 이름 데이터 없음.
