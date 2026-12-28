@@ -52,16 +52,30 @@ def split_three_slots(image, overlap=0):
             for region in three_slot_regions(image.width, image.height, overlap)]
 
 
+CHOICE_SEPARATOR = "---선택지---"
+
+
 def _merge_texts(*texts):
-    """OCR 결과들을 줄 단위로 합친다. 같은 줄 중복은 한 번만 남긴다."""
+    """OCR 결과들을 줄 단위로 합친다. 같은 줄 중복은 한 번만 남긴다.
+
+    선택지 구분자는 칸 경계라 중복이어도 지우지 않는다.
+    """
     seen = set()
     lines = []
     for text in texts:
         for line in str(text or "").splitlines():
             line = line.strip()
-            if line and line not in seen:
+            if not line:
+                continue
+            if line == CHOICE_SEPARATOR:
+                if lines and lines[-1] != CHOICE_SEPARATOR:
+                    lines.append(line)
+                continue
+            if line not in seen:
                 seen.add(line)
                 lines.append(line)
+    while lines and lines[-1] == CHOICE_SEPARATOR:
+        lines.pop()
     return "\n".join(lines)
 
 
@@ -110,7 +124,8 @@ def ocr_with_split(image, split, probe=None, overlap=0):
             continue
         texts.append(slot_text)
         engine = slot_engine
-    combined = "\n".join(texts)
+    # 칸 경계를 구분자로 남겨야 운명·장비 선택지를 칸별로 비교할 수 있다.
+    combined = f"\n{CHOICE_SEPARATOR}\n".join(texts)
 
     complete = False
     if not failures:

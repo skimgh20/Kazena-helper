@@ -366,7 +366,10 @@ class OcrSplitFallbackTest(unittest.TestCase):
                 self._image(), True, probe=lambda t: "베로니카" in t)
         self.assertTrue(used)
         self.assertEqual(calls, [2, 2, 2])
-        self.assertEqual(text, "베로니카\n베로니카\n베로니카")
+        # v0.4.3부터 칸 경계를 구분자로 남긴다(선택지별 효과 비교용).
+        self.assertEqual(
+            text,
+            "베로니카\n---선택지---\n베로니카\n---선택지---\n베로니카")
         self.assertEqual(engine, "fake")
 
     def test_split_falls_back_to_full_when_no_match(self):

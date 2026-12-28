@@ -185,6 +185,142 @@ def _card_choice(match, card_info, targets=()):
     }
 
 
+CHOICE_SEPARATOR = "---선택지---"
+
+# 운명·장비·이벤트처럼 이름 데이터가 없는 선택지는 효과 문구로 비교한다.
+# 점수는 문구에 적힌 효과의 상대 비교용이며, 카드 자체 등급 데이터가 아니다.
+_EFFECT_RULES = [
+    # (정규식, 점수, 이유) — 점수가 None이면 숫자 캡처로 계산한다.
+    (r"비용[이가은는]?\s*0|코스트\s*0|비용\s*0[이가]", 40, "비용 0 효과"),
+    (r"비용[이가은는]?\s*(줄|감소|낮아)", 25, "비용 감소 효과"),
+    (r"비용[이가은는]?\s*\d+\s*(증가|늘어|올라)|비용\s*증가|페널티", -35, "비용 증가 페널티"),
+    (r"(운명|카드|갈래)\s*\d+\s*(개|장|갈래)?\s*중\s*1\s*(개|장|갈래)?\s*(선택|획득)?", 30, "여러 개 중 1개 고르는 선택권"),
+    (r"희귀\s*운명", 25, "희귀 운명 획득"),
+    (r"전설\s*(장비|카드|운명)", 25, "전설 등급 보상"),
+    (r"주사위|확률|성공\s*시|실패\s*시", -25, "확률·조건부라 실패하면 날아감"),
+    (r"드로우|카드[를을]?\s*\d*\s*장\s*(뽑|드로우)", 20, "드로우 효과"),
+    (r"(AP|행동력)[이가은는]?\s*\d*\s*(획득|회복|증가|얻)", 25, "행동력(AP) 이득"),
+    (r"에고\s*포인트", 15, "에고 포인트 이득"),
+    (r"사기\s*\d+", 8, "사기 이득"),
+    (r"이벤트\s*\[?.*\]?\s*발생", 5, "이벤트 발생 (결과 미확인)"),
+]
+
+
+def split_choice_segments(text):
+    """OCR 텍스트를 선택지 단위로 나눈다.
+
+    3칸 분할 OCR은 CHOICE_SEPARATOR로 칸을 구분해 넘긴다. 구분자가 없으면
+    빈 줄·' / ' 기준으로 나누고, 그래도 하나면 전체를 한 선택지로 본다.
+    """
+    raw = str(text or "")
+    if CHOICE_SEPARATOR in raw:
+        parts = raw.split(CHOICE_SEPARATOR)
+    elif "\n\n" in raw:
+        parts = raw.split("\n\n")
+    elif " / " in raw:
+        parts = raw.split(" / ")
+    else:
+        parts = [raw]
+    return [p.strip() for p in parts if p and p.strip()]
+
+
+def _segment_name(segment, index):
+    for line in str(segment).splitlines():
+        name = line.strip(" []()·-")
+        # 비용 숫자만 있는 줄(카드 왼쪽 위 코스트)은 이름이 아니다.
+        if name and not re.fullmatch(r"[0-9Xx]+", name):
+            return name[:24]
+    return f"선택지 {index + 1}"
+
+
+def _effect_choice(segment, index):
+    """효과 문구 점수. 근거 키워드가 하나도 없으면 None."""
+    text = str(segment or "")
+    compact = normalize(text)
+    score = 0
+    reasons = []
+    matched = False
+    for pattern, points, reason in _EFFECT_RULES:
+        if re.search(pattern, text):
+            score += points
+            reasons.append(reason)
+            matched = True
+    # % 수치: 피해·치유·실드 증가는 수치에 비례하되 상한을 둔다.
+    for m in re.finditer(r"(피해|치유|실드|보호막|회복)[^%\n]{0,20}?(\d+)\s*%", text):
+        value = int(m.group(2))
+        score += min(value, 60) * 0.6
+        reasons.append(f"{m.group(1)} {value}% 효과")
+        matched = True
+    # % 없이 피해 수치만 있는 공격 카드(예: 피해 266%).
+    if not any("피해" in r and "%" in r for r in reasons):
+        m = re.search(r"피해\s*(\d+)\s*%", text)
+        if m:
+            value = int(m.group(1))
+            score += min(value, 300) * 0.08
+            reasons.append(f"피해 {value}% 카드")
+            matched = True
+    # 크레딧은 보조 재화라 낮게 본다. 조건부(모을 시)는 더 낮게.
+    m = re.search(r"(\d+)\s*크레딧", text)
+    if m:
+        value = int(m.group(1))
+        conditional = "모을" in text or "모으면" in text
+        score += min(value / 25, 8) * (0.3 if conditional else 1)
+        reasons.append(f"크레딧 {value} {'조건부 ' if conditional else ''}획득")
+        matched = True
+    # 카드 비용 표기(첫 줄 숫자): 0코스트는 가볍게 +, 높은 코스트는 가볍게 -.
+    first = text.strip().splitlines()[0].strip() if text.strip() else ""
+    if re.fullmatch(r"0", first):
+        score += 12
+        reasons.append("0코스트 카드")
+        matched = True
+    elif re.fullmatch(r"[3-9]", first):
+        score -= 6
+        reasons.append(f"{first}코스트라 무거움")
+        matched = True
+    if not matched:
+        return None
+    return {
+        "kind": "효과 비교",
+        "name": _segment_name(segment, index),
+        "score": round(score, 1),
+        "reasons": reasons + ["효과 문구 기준 비교 (등급 데이터 미확인)"],
+        "exact": True,
+        "known": True,
+    }
+
+
+def _rank_effect_choices(text):
+    segments = split_choice_segments(text)
+    choices = []
+    for i, segment in enumerate(segments):
+        choice = _effect_choice(segment, i)
+        if choice is not None:
+            choices.append(choice)
+    if not choices:
+        return None
+    choices.sort(key=lambda c: -c["score"])
+    top = choices[0]
+    if top["score"] <= 0:
+        return {
+            "choices": choices,
+            "pick": None,
+            "note": "효과 문구로 비교했지만 전부 페널티·조건부라 1순위를 권할 수 없어 (미확인).",
+        }
+    tied = [c for c in choices if c["score"] == top["score"]]
+    if len(tied) > 1:
+        names = ", ".join(c["name"] for c in tied)
+        return {
+            "choices": choices,
+            "pick": None,
+            "note": f"{names} 효과 점수가 같아 하나로 못 정했어. 파티·AP 상황을 보고 골라줘.",
+        }
+    return {
+        "choices": choices,
+        "pick": top,
+        "note": "이름 데이터가 없는 선택지라 효과 문구로 비교했어. 등급 데이터는 미확인이라 절대값이 아니야.",
+    }
+
+
 def rank_choices(text, owned=(), card_info=None, targets=()):
     """인식 텍스트 속 선택지들을 비교해 순위를 매긴다.
 
@@ -229,6 +365,10 @@ def rank_choices(text, owned=(), card_info=None, targets=()):
     choices.sort(key=lambda c: (-c["score"], c["name"]))
 
     if not choices:
+        # 이름 데이터가 없는 운명·장비·이벤트 선택지는 효과 문구로 비교한다.
+        effect_result = _rank_effect_choices(text)
+        if effect_result is not None:
+            return effect_result
         return {
             "choices": [],
             "pick": None,
