@@ -14,7 +14,9 @@ scrcpy 미러링 창 판별:
 
 import os
 import re
+import shutil
 import struct
+import subprocess
 import sys
 
 from . import imaging
@@ -70,10 +72,36 @@ def _window_info(entry):
             "area": max(width, 0) * max(height, 0), "iconic": iconic}
 
 
-def _best_window(candidates):
-    """최소화되지 않은 창을 먼저, 그다음 넓은 창을 고른다."""
-    best = min(candidates, key=lambda i: (1 if i["iconic"] else 0, -i["area"]))
-    return (best["hwnd"], best["title"])
+def _best_window_info(entries):
+    """최소화 안 된 창 먼저, 그다음 넓은 창. info dict를 그대로 돌려준다."""
+    return min(entries, key=lambda i: (1 if i["iconic"] else 0, -i["area"]))
+
+
+def pick_window_info(windows):
+    """창 목록에서 미러링 창을 골라 정보 dict(iconic 포함)를 돌려준다. 없으면 None."""
+    infos = [_window_info(w) for w in windows]
+    # 브라우저 탭/탐색기 폴더 제목에 scrcpy가 들어간 경우 오인 방지
+    excluded = ("chrome", "edge", "firefox", "파일 탐색기", "github")
+    infos = [
+        i for i in infos
+        if i["cls"] != "ConsoleWindowClass"
+        and not any(word in i["title"].lower() for word in excluded)
+    ]
+    exact = [i for i in infos if i["title"] == MIRROR_WINDOW_TITLE]
+    if exact:
+        return _best_window_info(exact)
+    sdl = [i for i in infos
+           if i["cls"] == "SDL_app" and is_mirror_title(i["title"])]
+    if sdl:
+        return _best_window_info(sdl)
+    model = [i for i in infos
+             if MODEL_RE.fullmatch(i["title"].strip())]
+    if model:
+        return _best_window_info(model)
+    hinted = [i for i in infos if "카제나 미러링" in i["title"]]
+    if hinted:
+        return _best_window_info(hinted)
+    return None
 
 
 def pick_window(windows):
@@ -87,29 +115,19 @@ def pick_window(windows):
     콘솔 창(ConsoleWindowClass, 제목 'scrcpy - 모델명')과 브라우저·탐색기는 제외한다.
     다른 SDL 기반 게임·에뮬레이터는 2)의 제목 조건을 못 맞혀 채택되지 않는다.
     """
-    infos = [_window_info(w) for w in windows]
-    # 브라우저 탭/탐색기 폴더 제목에 scrcpy가 들어간 경우 오인 방지
-    excluded = ("chrome", "edge", "firefox", "파일 탐색기", "github")
-    infos = [
-        i for i in infos
-        if i["cls"] != "ConsoleWindowClass"
-        and not any(word in i["title"].lower() for word in excluded)
-    ]
-    exact = [i for i in infos if i["title"] == MIRROR_WINDOW_TITLE]
-    if exact:
-        return _best_window(exact)
-    sdl = [i for i in infos
-           if i["cls"] == "SDL_app" and is_mirror_title(i["title"])]
-    if sdl:
-        return _best_window(sdl)
-    model = [i for i in infos
-             if MODEL_RE.fullmatch(i["title"].strip())]
-    if model:
-        return _best_window(model)
-    hinted = [i for i in infos if "카제나 미러링" in i["title"]]
-    if hinted:
-        return _best_window(hinted)
-    return None
+    info = pick_window_info(windows)
+    return (info["hwnd"], info["title"]) if info else None
+
+
+def mirror_is_iconic(windows=None):
+    """미러링 창이 최소화(iconic) 상태인지. 창이 없으면 False.
+
+    windows를 주면 그 목록으로 판단한다(테스트용). Windows가 아니면 CaptureError.
+    """
+    if windows is None:
+        windows = list_windows()
+    info = pick_window_info(windows)
+    return bool(info and info["iconic"])
 
 
 def _user32():
@@ -381,3 +399,152 @@ def default_capture_dir():
     pictures = os.path.join(os.path.expanduser("~"), "Pictures")
     base = pictures if os.path.isdir(pictures) else os.path.expanduser("~")
     return os.path.join(base, "kazena-helper-captures")
+
+
+# ---------- v0.5.1: ADB 직접 캡처 (읽기 전용, 최소화 시 폴백) ----------
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+# 화면을 읽기만 하는 유일한 명령. adb shell input 같은 조작 명령은 쓰지 않는다.
+ADB_SCREENCAP_ARGS = ("exec-out", "screencap", "-p")
+ADB_TIMEOUT = 6.0
+ADB_MISSING_MESSAGE = (
+    "ADB를 못 찾았어. scrcpy.exe와 같은 폴더에 adb.exe가 있는지 확인하거나, "
+    "scrcpy 폴더를 PATH에 추가해줘."
+)
+
+
+def find_adb_exe(scrcpy_path=""):
+    """adb 실행 파일을 찾는다: scrcpy와 같은 폴더 → PATH 순서. 없으면 ""."""
+    if isinstance(scrcpy_path, str) and scrcpy_path.strip():
+        folder = os.path.dirname(os.path.abspath(scrcpy_path.strip()))
+        for name in ("adb.exe", "adb"):
+            candidate = os.path.join(folder, name)
+            if os.path.isfile(candidate):
+                return candidate
+    for name in ("adb", "adb.exe"):
+        found = shutil.which(name)
+        if found and os.path.isfile(found):
+            return found
+    return ""
+
+
+def _adb_error_message(detail, returncode=1):
+    """adb 오류 출력을 화면에 보여줄 한국어 안내로 바꾼다."""
+    text = (detail or "").strip()
+    lowered = text.lower()
+    if "more than one device" in lowered or "multiple devices" in lowered:
+        return (
+            "ADB에 기기가 여러 대 연결돼 있어. 폰 한 대만 USB로 연결하고 다시 시도해줘. "
+            f"(adb: {text[:160]})")
+    if "unauthorized" in lowered:
+        return (
+            "폰에서 USB 디버깅 허용을 아직 안 눌렀어. 폰 화면의 'USB 디버깅을 허용할까요?' "
+            "창에서 '이 컴퓨터를 항상 허용'을 누른 뒤 다시 시도해줘.")
+    if "offline" in lowered:
+        return (
+            "폰이 ADB offline 상태야. USB 케이블을 다시 꽂고 폰 잠금을 풀어준 뒤 다시 시도해줘.")
+    if ("no devices" in lowered or "device not found" in lowered
+            or "no emulators" in lowered
+            or ("not found" in lowered and "device" in lowered)):
+        return (
+            "ADB에 연결된 기기가 없어. USB 케이블을 꽂고 폰의 USB 디버깅을 켜줘 "
+            "(폰 USB 설정: 파일 전송).")
+    if "daemon" in lowered or "cannot connect" in lowered:
+        return (
+            "ADB 서버에 연결하지 못했어. USB 케이블과 드라이버를 확인하고 다시 시도해줘. "
+            f"({text[:160]})")
+    if text:
+        return f"ADB 캡처 실패 (코드 {returncode}): {text[:200]}"
+    return f"ADB 캡처 실패 (코드 {returncode}). 폰 연결과 USB 디버깅 허용 상태를 확인해줘."
+
+
+def capture_via_adb(adb_path, timeout=ADB_TIMEOUT):
+    """``adb exec-out screencap -p``로 폰 원본 PNG를 받아 PixelImage로 돌려준다.
+
+    scrcpy 창이 최소화돼 있거나 창 캡처가 실패할 때의 폴백(읽기 전용).
+    콘솔 창이 깜빡이지 않게 CREATE_NO_WINDOW를 주고, 실패는 CaptureError로 안내한다.
+    """
+    if not adb_path or not isinstance(adb_path, str) or not os.path.isfile(adb_path):
+        raise CaptureError(ADB_MISSING_MESSAGE)
+    cmd = [adb_path] + list(ADB_SCREENCAP_ARGS)
+    kwargs = {"capture_output": True, "timeout": timeout}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.run(cmd, **kwargs)
+    except subprocess.TimeoutExpired:
+        raise CaptureError(
+            f"ADB 캡처가 {timeout:g}초 안에 끝나지 않았어. "
+            "폰 연결과 USB 디버깅 허용 상태를 확인해줘.")
+    except OSError as exc:
+        raise CaptureError(f"ADB를 실행하지 못했어: {exc}")
+    stdout = proc.stdout if isinstance(proc.stdout, (bytes, bytearray)) else b""
+    stderr = proc.stderr if isinstance(proc.stderr, (bytes, bytearray)) else b""
+    if proc.returncode != 0 or bytes(stdout[:8]) != PNG_SIGNATURE:
+        detail = (stderr or stdout).decode("utf-8", "replace")
+        raise CaptureError(_adb_error_message(detail, proc.returncode))
+    try:
+        return imaging.decode_png_bytes(stdout)
+    except imaging.ImageError as exc:
+        raise CaptureError(f"ADB로 받은 화면을 읽지 못했어: {exc}")
+
+
+def capture_mirror_smart(scrcpy_path="", allow_adb=True, windows=None,
+                         window_capture=None, adb_capture=None, find_adb=None):
+    """미러링 창 캡처 + 최소화/실패 시 ADB 직접 캡처 폴백 (v0.5.1).
+
+    반환: (PixelImage, source_label). 라벨은 화면 상태줄에 그대로 쓴다.
+    - scrcpy 창이 최소화(iconic)돼 있고 allow_adb면 ADB 직접 캡처를 먼저 시도한다.
+    - 창 캡처가 실패해도 allow_adb이고 adb를 찾으면 ADB로 다시 시도한다.
+    - 어느 쪽도 안 되면 CaptureError(안내 문구 포함).
+    """
+    window_capture = window_capture or capture_mirror_window
+    adb_capture = adb_capture or capture_via_adb
+    find_adb = find_adb or find_adb_exe
+
+    window_error = None
+    iconic = False
+    if windows is not None:
+        info = pick_window_info(windows)
+        iconic = bool(info and info["iconic"])
+    else:
+        try:
+            iconic = mirror_is_iconic()
+        except CaptureError as exc:
+            # 윈도우가 아니거나 창 목록을 못 읽어도 ADB 폴백은 시도해 본다.
+            window_error = exc
+
+    def adb_label(image):
+        return f"폰 원본 직접 캡처 (ADB · {image.width}×{image.height})"
+
+    if iconic and allow_adb:
+        adb_path = find_adb(scrcpy_path)
+        if adb_path:
+            try:
+                image = adb_capture(adb_path)
+            except CaptureError as adb_exc:
+                raise CaptureError(
+                    f"미러링 창이 최소화돼 있고 ADB 직접 캡처도 실패했어. {adb_exc}")
+            return image, adb_label(image)
+        raise CaptureError(
+            "미러링 창이 최소화돼 있어. 작업 표시줄에서 창을 복원하거나, "
+            "scrcpy.exe와 같은 폴더(또는 PATH)에 adb.exe가 있는지 확인해줘 "
+            "(캡처 탭의 '최소화 시 ADB 직접 캡처').")
+
+    if window_error is None:
+        try:
+            image = window_capture()
+            return image, "미러링 창"
+        except CaptureError as exc:
+            window_error = exc
+
+    if allow_adb:
+        adb_path = find_adb(scrcpy_path)
+        if adb_path:
+            try:
+                image = adb_capture(adb_path)
+                return image, adb_label(image)
+            except CaptureError as adb_exc:
+                window_error = CaptureError(
+                    f"{window_error} / ADB 직접 캡처도 실패: {adb_exc}")
+    raise window_error

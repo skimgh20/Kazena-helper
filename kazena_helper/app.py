@@ -61,6 +61,8 @@ class KazenaHelper(tk.Tk):
             value=self.settings.get("remote_sync") is True)
         self.update_check_var = tk.BooleanVar(
             value=self.settings.get("update_check", True) is not False)
+        self.adb_capture_var = tk.BooleanVar(
+            value=self.settings.get("adb_capture", True) is not False)
         self._settings_save_failed = False
 
         # 미니 모드 크기가 저장돼 있어도 다음 실행은 정상 크기로 시작한다.
@@ -149,6 +151,7 @@ class KazenaHelper(tk.Tk):
                 "scrcpy_path": self.scrcpy_var.get() if hasattr(self, "scrcpy_var") else "",
                 "tab": self.notebook.index("current") if hasattr(self, "notebook") else 0,
                 "split_three": bool(self.split_three_var.get()),
+                "adb_capture": bool(self.adb_capture_var.get()),
                 "remote_sync": bool(self.remote_sync_var.get()),
                 "update_check": bool(self.update_check_var.get()),
                 "checklist": self.checklist,
@@ -509,6 +512,18 @@ class KazenaHelper(tk.Tk):
             font=("맑은 고딕", 8), foreground="#666666",
         ).pack(side="left", padx=6)
 
+        # v0.5.1: scrcpy 창이 최소화돼도 adb.exe로 폰 원본 화면을 읽어 OCR에 넘긴다.
+        adb_row = ttk.Frame(frame)
+        adb_row.pack(fill="x", padx=8, pady=(0, 4))
+        ttk.Checkbutton(
+            adb_row, text="최소화 시 ADB 직접 캡처",
+            variable=self.adb_capture_var, command=self.save_settings,
+        ).pack(side="left")
+        ttk.Label(
+            adb_row, text="scrcpy 창을 최소화해도 adb.exe로 폰 원본을 읽어(읽기 전용, 조작 없음).",
+            font=("맑은 고딕", 8), foreground="#666666",
+        ).pack(side="left", padx=6)
+
         manual = ttk.LabelFrame(frame, text="수동 입력 (OCR이 안 될 때)")
         manual.pack(fill="x", padx=8, pady=4)
         ttk.Label(
@@ -531,7 +546,9 @@ class KazenaHelper(tk.Tk):
             "사용법:",
             "1. scrcpy 미러링 창 띄우기 (직접 켠 것도 모델명 제목으로 찾아)",
             "2. 선택지가 뜬 화면에서 '미러링 창 캡처'",
+            "   scrcpy 창을 최소화했으면 '최소화 시 ADB 직접 캡처'로 폰 원본을 그대로 읽어",
             "3. 필요하면 드래그로 영역 좁히고 '인식해서 1순위 정하기'",
+            "   작은 창은 OCR 전에 자동으로 부드럽게 확대해서 글자를 더 잘 읽어",
             "   선택지가 3칸으로 나뉜 화면이면 '3칸 분할 인식'을 켜줘",
             "",
             "인식이 틀리면 '캡처 저장'으로 저장한 PNG를 보내줘. 그걸로 맞출게.",
@@ -550,17 +567,30 @@ class KazenaHelper(tk.Tk):
         note = ""
         if not any(image.rgb[::997]):
             note = " 화면이 검게 캡처됐어. 미러링 창이 최소화됐으면 펼치거나 전체 화면 캡처를 써줘."
-        self.capture_status.configure(
-            text=f"{source_label} 캡처 완료 ({image.width}×{image.height}). 이제 인식 버튼을 눌러줘.{note}"
-        )
+        if "ADB" in source_label:
+            # ADB 라벨은 "폰 원본 직접 캡처 (ADB · 가로×세로)"처럼 크기까지 담고 있다.
+            status = f"{source_label} 캡처 완료. 이제 인식 버튼을 눌러줘.{note}"
+        else:
+            status = (
+                f"{source_label} 캡처 완료 ({image.width}×{image.height}). "
+                f"이제 인식 버튼을 눌러줘.{note}")
+        self.capture_status.configure(text=status)
+
+    def _scrcpy_path(self):
+        var = getattr(self, "scrcpy_var", None)
+        if var is None:
+            return ""
+        value = var.get()
+        return value.strip() if isinstance(value, str) else ""
 
     def _capture_mirror(self):
         try:
-            image = capture.capture_mirror_window()
+            image, source_label = capture.capture_mirror_smart(
+                self._scrcpy_path(), allow_adb=bool(self.adb_capture_var.get()))
         except (capture.CaptureError, imaging.ImageError, OSError, ValueError) as exc:
             self.capture_status.configure(text=str(exc))
             return
-        self._set_capture_image(image, "미러링 창")
+        self._set_capture_image(image, source_label)
 
     def _capture_full(self):
         try:
@@ -673,17 +703,26 @@ class KazenaHelper(tk.Tk):
 
         def work():
             try:
+                # v0.5.1: 작은 캡처는 OCR 전에 부드럽게 확대한다. 미리보기·영역 좌표는
+                # 원본 capture_image 그대로라 여기서 만든 확대본은 OCR에만 쓴다.
+                ocr_input = imaging.prepare_for_ocr(image)
+                extra_note = ""
+                if ocr_input is not image and image.width > 0:
+                    factor = ocr_input.width / float(image.width)
+                    extra_note = (
+                        f" · 작은 화면 자동 확대 {factor:.1f}배"
+                        f"({ocr_input.width}×{ocr_input.height})")
                 text, engine, used_split = self._ocr_with_split(
-                    image, split, owned, targets)
-                result_queue.put((True, text, engine, used_split))
+                    ocr_input, split, owned, targets)
+                result_queue.put((True, text, engine, used_split, extra_note))
             except (ocr.OcrUnavailable, ocr.OcrFailed) as exc:
-                result_queue.put((False, str(exc), "", False))
+                result_queue.put((False, str(exc), "", False, ""))
             except Exception as exc:  # 예상 못 한 오류도 화면에 알린다
-                result_queue.put((False, f"인식 중 오류: {exc}", "", False))
+                result_queue.put((False, f"인식 중 오류: {exc}", "", False, ""))
 
         def poll():
             try:
-                ok, payload, engine, used_split = result_queue.get_nowait()
+                ok, payload, engine, used_split, extra_note = result_queue.get_nowait()
             except queue.Empty:
                 self.after(100, poll)
                 return
@@ -700,8 +739,10 @@ class KazenaHelper(tk.Tk):
                 ])
                 return
             note = " · 3칸 분할(+전체 재확인)" if used_split else ""
-            self.capture_status.configure(text=f"인식 완료 ({engine}{note}).")
-            self.mini_status.configure(text=f"인식 완료 ({engine}{note}).")
+            self.capture_status.configure(
+                text=f"인식 완료 ({engine}{note}{extra_note}).")
+            self.mini_status.configure(
+                text=f"인식 완료 ({engine}{note}{extra_note}).")
             self._show_ranking(payload, ocr_text=payload)
 
         threading.Thread(target=work, daemon=True).start()
@@ -1091,11 +1132,12 @@ class KazenaHelper(tk.Tk):
 
     def _mini_recognize(self):
         try:
-            image = capture.capture_mirror_window()
+            image, source_label = capture.capture_mirror_smart(
+                self._scrcpy_path(), allow_adb=bool(self.adb_capture_var.get()))
         except (capture.CaptureError, imaging.ImageError, OSError, ValueError) as exc:
             self.mini_status.configure(text=str(exc))
             return
-        self._set_capture_image(image, "미러링 창")
+        self._set_capture_image(image, source_label)
         self._run_ocr(mini=True)
 
     # ---------- 일정·쿠폰 / scrcpy ----------

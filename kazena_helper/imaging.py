@@ -13,6 +13,17 @@ MAX_PIXELS = 40_000_000  # 4천만 픽셀 (예: 8000x5000)
 # 거대한 파일을 통째로 메모리에 올리는 일을 막는다.
 MAX_IMAGE_FILE_BYTES = 64 * 1024 * 1024
 
+# v0.5.1: OCR 전 자동 확대 기준.
+# 미러링 창을 작게 해 두면 글자가 작아져 인식률이 떨어지므로,
+# 가로가 1100px 미만이거나 세로가 620px 미만이면 부드럽게 확대해서 OCR에 넘긴다.
+OCR_MIN_WIDTH = 1100
+OCR_MIN_HEIGHT = 620
+OCR_MIN_SCALE = 2.0
+OCR_MAX_SCALE = 6.0
+# 이미 이만큼 큰 이미지는(예: ADB로 받은 폰 원본 1080×2400 = 2.6M픽셀)
+# 세로/가로 한 치수가 기준에 걸려도 굳이 확대하지 않는다.
+OCR_SKIP_UPSCALE_PIXELS = 2_000_000
+
 
 def _check_size(width, height):
     if width <= 0 or height <= 0 or width * height > MAX_PIXELS:
@@ -228,6 +239,149 @@ def decode_png(data):
             else:                                        # RGB / RGBA
                 out[d:d + 3] = row[s:s + 3]
     return PixelImage(width, height, bytes(out))
+
+
+def decode_png_bytes(data):
+    """PNG 바이트를 PixelImage로 디코드한다 (v0.5.1).
+
+    ``adb exec-out screencap -p``가 내는 8비트 RGB/RGBA 비인터레이스 PNG
+    (필터 0~4)를 포함해 decode_png이 읽는 형식을 모두 지원한다.
+    시그니처가 깨졌거나 중간에 끊긴 데이터는 ImageError로 알린다.
+    """
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise ImageError("PNG 데이터가 바이트 형식이 아니야.")
+    raw = bytes(data)
+    if len(raw) < 8 or raw[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ImageError("PNG 데이터가 아니거나 시그니처가 깨졌어.")
+    try:
+        return decode_png(raw)
+    except ImageError:
+        raise
+    except (struct.error, IndexError, ValueError, TypeError, zlib.error) as exc:
+        raise ImageError(f"PNG 데이터가 손상됐어: {exc}")
+
+
+def _lerp_table(src_len, dst_len):
+    """bilinear 확대용 좌표표. 각 출력 픽셀의 (왼쪽, 오른쪽, 가중치 0~255)."""
+    max_idx = src_len - 1
+    ratio = src_len / float(dst_len)
+    table = []
+    for d in range(dst_len):
+        s = (d + 0.5) * ratio - 0.5
+        if s <= 0 or max_idx <= 0:
+            table.append((0, 0, 0))
+        elif s >= max_idx:
+            table.append((max_idx, max_idx, 0))
+        else:
+            i0 = int(s)
+            frac = int((s - i0) * 256)
+            if frac < 0:
+                frac = 0
+            elif frac > 255:
+                frac = 255
+            table.append((i0, min(max_idx, i0 + 1), frac))
+    return table
+
+
+def upscale(image, factor, max_pixels=None):
+    """순수 파이썬 bilinear 부드러운 확대 (v0.5.1).
+
+    factor <= 1이면 원본을 그대로 돌려준다. 결과가 MAX_PIXELS(또는 max_pixels)를
+    넘지 않도록 배율을 자동으로 낮추며, 상한 안에서 1배도 못 키우면 원본을 돌려준다.
+    """
+    try:
+        factor = float(factor)
+    except (TypeError, ValueError):
+        raise ImageError("확대 배율이 잘못됐어.")
+    if not (factor > 1.0):
+        return image
+    limit = MAX_PIXELS if max_pixels is None else int(max_pixels)
+    src_pixels = image.width * image.height
+    if src_pixels <= 0 or src_pixels >= limit:
+        return image
+    max_factor = (limit / float(src_pixels)) ** 0.5
+    factor = min(factor, max_factor)
+    if not (factor > 1.0):
+        return image
+    new_w = max(image.width, int(image.width * factor))
+    new_h = max(image.height, int(image.height * factor))
+    while new_w * new_h > limit:
+        if new_w >= new_h and new_w > image.width:
+            new_w -= 1
+        elif new_h > image.height:
+            new_h -= 1
+        else:
+            return image
+    if new_w == image.width and new_h == image.height:
+        return image
+
+    xs = _lerp_table(image.width, new_w)
+    ys = _lerp_table(image.height, new_h)
+    src = image.rgb
+    src_stride = image.width * 3
+    out_w3 = new_w * 3
+    out = bytearray(new_w * new_h * 3)
+    row_cache = {}
+
+    def hrow(sy):
+        """원본 sy행을 가로로 보간해 new_w 폭 행을 만든다."""
+        cached = row_cache.get(sy)
+        if cached is not None:
+            return cached
+        base = sy * src_stride
+        line = bytearray(out_w3)
+        for x, (i0, i1, frac) in enumerate(xs):
+            a = base + i0 * 3
+            d = x * 3
+            if frac == 0 or i1 == i0:
+                line[d] = src[a]
+                line[d + 1] = src[a + 1]
+                line[d + 2] = src[a + 2]
+            else:
+                b = base + i1 * 3
+                inv = 256 - frac
+                line[d] = (src[a] * inv + src[b] * frac + 128) >> 8
+                line[d + 1] = (src[a + 1] * inv + src[b + 1] * frac + 128) >> 8
+                line[d + 2] = (src[a + 2] * inv + src[b + 2] * frac + 128) >> 8
+        row_cache[sy] = line
+        return line
+
+    for y, (j0, j1, fy) in enumerate(ys):
+        top = hrow(j0)
+        dst = y * out_w3
+        if fy == 0 or j1 == j0:
+            out[dst:dst + out_w3] = top
+        else:
+            bottom = hrow(j1)
+            inv = 256 - fy
+            for i in range(out_w3):
+                out[dst + i] = (top[i] * inv + bottom[i] * fy + 128) >> 8
+    return PixelImage(new_w, new_h, bytes(out))
+
+
+def prepare_for_ocr(image, min_width=OCR_MIN_WIDTH, min_height=OCR_MIN_HEIGHT,
+                    min_scale=OCR_MIN_SCALE, max_scale=OCR_MAX_SCALE,
+                    max_pixels=None):
+    """OCR에 넘길 이미지 준비 (v0.5.1).
+
+    가로 < 1100 또는 세로 < 620인 작은 캡처는 최소 2배 이상(기준 크기를 넘도록)
+    부드럽게 확대한다. 이미 충분히 큰 이미지는 원본 객체를 그대로 돌려준다.
+    확대 결과는 MAX_PIXELS 상한을 넘지 않게 배율을 낮춘다.
+    원본 image는 건드리지 않으므로 미리보기·드래그 좌표계는 그대로 유효하다.
+    """
+    if image.width >= min_width and image.height >= min_height:
+        return image
+    limit = MAX_PIXELS if max_pixels is None else int(max_pixels)
+    if image.width * image.height >= OCR_SKIP_UPSCALE_PIXELS:
+        # 폰 원본(1080×2400 등)처럼 이미 큰 이미지는 확대하지 않는다.
+        return image
+    need = max(
+        float(min_scale),
+        float(min_width) / max(1, image.width),
+        float(min_height) / max(1, image.height),
+    )
+    need = min(need, float(max_scale))
+    return upscale(image, need, max_pixels=limit)
 
 
 def decode_ppm(data):

@@ -7,7 +7,9 @@
 import os
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -143,6 +145,57 @@ class AppUiTest(unittest.TestCase):
     def test_capture_tab_has_split_toggle(self):
         self.assertIsNotNone(self.app.split_three_var)
         self.assertIn(self.app.split_three_var.get(), (True, False))
+
+    def test_adb_capture_checkbox_default_on_and_saved(self):
+        # v0.5.1: "최소화 시 ADB 직접 캡처" 체크박스 기본 ON, 설정 저장.
+        self.assertTrue(self.app.adb_capture_var.get())
+        self.app.adb_capture_var.set(False)
+        self.app.save_settings()
+        saved = storage.load_json(self.settings_file, {})
+        self.assertIs(saved.get("adb_capture"), False)
+        self.app.adb_capture_var.set(True)
+        self.app.save_settings()
+
+    def test_capture_mirror_uses_smart_adb_fallback(self):
+        from kazena_helper import imaging
+
+        img = imaging.PixelImage(4, 3, bytes(36))
+        label = "폰 원본 직접 캡처 (ADB · 4×3)"
+        with mock.patch.object(app_module.capture, "capture_mirror_smart",
+                               return_value=(img, label)) as smart:
+            self.app._capture_mirror()
+        self.assertTrue(smart.called)
+        self.assertEqual(smart.call_args.kwargs.get("allow_adb"), True)
+        self.assertIn(label, self.app.capture_status.cget("text"))
+
+    def test_run_ocr_upscales_small_image_for_ocr_only(self):
+        # v0.5.1: 작은 캡처는 OCR에만 확대본을 넘기고 원본 좌표계는 유지한다.
+        from kazena_helper import imaging
+
+        img = imaging.PixelImage(300, 170, bytes(300 * 170 * 3))
+        self.app._set_capture_image(img, "테스트")
+        expected = imaging.prepare_for_ocr(img)
+        self.assertGreater(expected.width, img.width)
+        seen = {}
+
+        def fake_ocr(image, split, owned, targets):
+            seen["size"] = (image.width, image.height)
+            return "베로니카 린", "fake", False
+
+        self.app.capture_status.configure(text="")
+        with mock.patch.object(self.app, "_ocr_with_split", fake_ocr):
+            self.app._run_ocr()
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                self.app.update()
+                if ("size" in seen
+                        and "인식 완료" in self.app.capture_status.cget("text")):
+                    break
+                time.sleep(0.02)
+        self.assertEqual(seen.get("size"), (expected.width, expected.height))
+        self.assertEqual((self.app.capture_image.width, self.app.capture_image.height),
+                         (300, 170))
+        self.assertIn("인식 완료", self.app.capture_status.cget("text"))
 
 
 if __name__ == "__main__":
