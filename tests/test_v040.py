@@ -154,9 +154,9 @@ class CardDataFixesTest(unittest.TestCase):
     def test_f1_orlea_unique_cards(self):
         self.assertEqual(
             cards.COMBATANT_CARDS["오를레아"]["cards"],
-            ["성스러운 향로", "성장 촉진", "귀찮아", "성장하는 피조물"],
+            ["성스러운 향로", "성장 촉진", "귀찮아", "성장하는 피조물", "빛의 의지"],
         )
-        for old in ("공격해, 얘들아", "빛의 치유", "빛의 의지", "구원"):
+        for old in ("공격해, 얘들아", "빛의 치유", "구원"):
             self.assertNotIn(old, cards.COMBATANT_CARDS["오를레아"]["cards"])
         result = matching.rank_choices("성스러운 향로 성장 촉진", card_info=cards.CARD_INFO)
         names = [c["name"] for c in result["choices"]]
@@ -215,19 +215,19 @@ class CardDataFixesTest(unittest.TestCase):
 
     def test_r4_active_eight_combatants(self):
         expected = {
-            "레이": (["어둠의 참격", "공명하는 어둠", "간식 시간", "암흑 응집"],
+            "레이": (["어둠의 참격", "공명하는 어둠", "간식 시간", "암흑 응집", "포식자의 칼날"],
                      "공허", "4★", "컨트롤러"),
-            "블레이즈벨": (["흩날리는 불꽃", "화염의 손길", "프레이야의 축복", "공명하는 불꽃"],
+            "블레이즈벨": (["흩날리는 불꽃", "화염의 손길", "프레이야의 축복", "공명하는 불꽃", "불꽃의 잔영"],
                          "정의", "5★", "컨트롤러"),
-            "베릴": (["빈틈 발견", "충전탄", "숨겨온 초코바", "무제한 화력"],
+            "베릴": (["빈틈 발견", "충전탄", "숨겨온 초코바", "무제한 화력", "중화기 전문가"],
                      "정의", "4★", "레인저"),
-            "카시우스": (["팝 아이드 파퍼", "데블 다이스", "카드 섞기", "다이스 트릭"],
+            "카시우스": (["팝 아이드 파퍼", "데블 다이스", "카드 섞기", "다이스 트릭", "조커"],
                        "본능", "4★", "컨트롤러"),
-            "트리사": (["단검 꺼내기", "저주 부여", "그림자 장전", "급소 공격"],
+            "트리사": (["단검 꺼내기", "저주 부여", "그림자 장전", "급소 공격", "저주 도려내기"],
                       "공허", "4★", "사이오닉"),
-            "아니카": (["이그니션 슬래시", "쇼크 건", "리로딩", "워밍 업"],
+            "아니카": (["이그니션 슬래시", "쇼크 건", "리로딩", "워밍 업", "램페이지 트리거"],
                       "본능", "4★", "스트라이커"),
-            "아미르": (["호버링 메탈", "메탈 피어스", "금속 추출", "풀 메탈 허리케인"],
+            "아미르": (["호버링 메탈", "메탈 피어스", "금속 추출", "풀 메탈 허리케인", "아이언 스킨"],
                       "질서", "4★", "뱅가드"),
             "에테아": (["채집 시간이야", "검수 프로토콜", "충전 타임", "오늘의 당번은"],
                       "공허", "5★", "컨트롤러"),
@@ -659,7 +659,7 @@ class RemoteDataTest(unittest.TestCase):
 
     def test_newer_verified_cache_used_by_data_loader(self):
         payload = copy.deepcopy(self.payload)
-        payload["data_date"] = "2026-12-28"
+        payload["data_date"] = "2026-12-30"
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.assertEqual(validation.validate_payload(payload), [])
         with tempfile.TemporaryDirectory() as tmp:
@@ -670,11 +670,11 @@ class RemoteDataTest(unittest.TestCase):
             })
             self.assertEqual(remote_data.sync(
                 opener=opener, cache_path=cache,
-                today=date(2026, 12, 28))["status"], "updated")
+                today=date(2026, 12, 30))["status"], "updated")
             loaded = data.load_game_data(
                 cache_path=cache, remote_sync_enabled=True,
-                today=date(2026, 12, 28))
-            self.assertEqual(loaded["data_date"], "2026-12-28")
+                today=date(2026, 12, 30))
+            self.assertEqual(loaded["data_date"], "2026-12-30")
 
 
 if __name__ == "__main__":

@@ -277,8 +277,9 @@ object DataValidator {
                     }
                 }
                 val source = info.opt("source")
-                if (!isStr(source) || !(source as String).startsWith("https://kazena.co.kr/")) {
-                    errors.add("$where.source: kazena.co.kr 주소가 아님 ($source)")
+                if (!isStr(source) || !((source as String).startsWith("https://kazena.co.kr/") ||
+                        (source as String).startsWith("https://loadczn.pages.dev/"))) {
+                    errors.add("$where.source: 허용된 출처 주소가 아님 ($source)")
                 }
                 if (!isIsoDate(info.opt("updated"))) errors.add("$where.updated: YYYY-MM-DD 날짜가 아님 (${info.opt("updated")})")
                 for (key in listOf("element", "rarity", "job", "slug")) {

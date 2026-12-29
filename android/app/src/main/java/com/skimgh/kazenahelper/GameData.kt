@@ -130,6 +130,23 @@ class GameData(payload: JSONObject) {
         out
     }
 
+    /** CZN 길잡이(loadczn.pages.dev) 조합. 완성 판정에만 쓰고 목록 표시는 combos만. */
+    val guideTeams: List<Combo> = payload.optJSONArray("guide_teams").let { arr ->
+        val out = ArrayList<Combo>()
+        if (arr != null) for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            out.add(
+                Combo(
+                    name = o.optString("name", ""),
+                    members = o.optJSONArray("members").toStringList(),
+                    alternatives = o.optJSONArray("alternatives").toStringList(),
+                    note = o.optString("note", "")
+                )
+            )
+        }
+        out
+    }
+
     val partyPresets: List<PartyPreset> = payload.optJSONArray("party_presets").let { arr ->
         val out = ArrayList<PartyPreset>()
         if (arr != null) for (i in 0 until arr.length()) {

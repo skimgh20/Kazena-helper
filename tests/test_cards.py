@@ -14,7 +14,8 @@ class CardsDataTest(unittest.TestCase):
 
     def test_every_entry_has_source(self):
         for name, info in cards.COMBATANT_CARDS.items():
-            self.assertTrue(info["source"].startswith("https://kazena.co.kr/"), name)
+            self.assertTrue(info["source"].startswith(
+                ("https://kazena.co.kr/", "https://loadczn.pages.dev/")), name)
             self.assertTrue(info["updated"], name)
 
     def test_card_info_owners_match(self):
@@ -39,10 +40,10 @@ class CardsDataTest(unittest.TestCase):
         self.assertIsNotNone(result["pick"])
         self.assertEqual(result["pick"]["name"], "숨돌리기")
 
-    def test_uncovered_combatants_not_invented(self):
-        # 확인 안 된 전투원은 데이터에 없어야 한다 (미확인 표시용)
+    def test_all_combatants_covered(self):
+        # v0.4.5: CZN 길잡이 데이터로 42명 전원 카드 확인됨
         for name in ("달리아", "나인"):
-            self.assertNotIn(name, cards.COMBATANT_CARDS)
+            self.assertIn(name, cards.COMBATANT_CARDS)
 
 
 if __name__ == "__main__":

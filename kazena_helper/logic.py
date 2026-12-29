@@ -38,7 +38,7 @@ def recommend(owned):
     """
     owned = [n for n in owned if n in data.JOB_OF]
     complete, near = [], []
-    for combo in data.COMBOS:
+    for combo in data.COMBOS + data.GUIDE_TEAMS:
         status, missing, _alt = combo_status(combo, owned)
         if status == "완성":
             complete.append(combo)

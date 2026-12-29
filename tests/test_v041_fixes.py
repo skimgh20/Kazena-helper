@@ -28,7 +28,7 @@ from kazena_helper import (__version__, capture, data, imaging, logic, ocr,
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_PATH = os.path.join(ROOT, "kazena_helper", "data", "game_data.json")
-TODAY = date(2026, 12, 27)
+TODAY = date(2026, 12, 29)
 
 
 def load_base_payload():
@@ -506,9 +506,9 @@ class BundleFallbackM7Test(unittest.TestCase):
 
 class LowFixesTest(unittest.TestCase):
     def test_version_and_readme_match(self):
-        self.assertEqual(__version__, "0.4.4")
+        self.assertEqual(__version__, "0.4.5")
         with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
-            self.assertIn("v0.4.4", f.readline())
+            self.assertIn("v0.4.5", f.readline())
 
     def test_image_file_size_cap(self):
         with tempfile.TemporaryDirectory() as tmp:

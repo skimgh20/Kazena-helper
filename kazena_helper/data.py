@@ -149,6 +149,11 @@ def _normalize_combo(combo):
 
 COMBOS = [_normalize_combo(combo) for combo in GAME_DATA["combos"]]
 
+# CZN 길잡이(loadczn.pages.dev) 조합 256개. 가이드 탭 표시는 COMBOS만 하고,
+# 조합 완성 판정(logic.recommend)에는 이 목록까지 쓴다.
+GUIDE_TEAMS = [_normalize_combo(combo)
+               for combo in GAME_DATA.get("guide_teams", [])]
+
 # 일반적인 인기 파티 프리셋 (체크리스트 즐겨찾기 채우기 예시)
 PARTY_PRESETS = [
     {"name": preset["name"], "members": list(preset["members"])}

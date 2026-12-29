@@ -39,7 +39,7 @@ object Logic {
         val ownSet = own.toSet()
         val complete = ArrayList<Combo>()
         val near = ArrayList<Pair<Combo, List<String>>>()
-        for (combo in data.combos) {
+        for (combo in data.combos + data.guideTeams) {
             val st = comboStatus(combo, ownSet)
             if (st.status == "완성") complete.add(combo)
             else if (st.status == "한 명 부족") near.add(Pair(combo, st.missing))

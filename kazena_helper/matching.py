@@ -132,7 +132,10 @@ def _combatant_choice(match, owned, targets=()):
         new_combos = sorted(after - before)
         if new_combos:
             score += 15
-            reasons.append("얻으면 조합 완성: " + ", ".join(new_combos))
+            shown = ", ".join(new_combos[:3])
+            if len(new_combos) > 3:
+                shown += f" 외 {len(new_combos) - 3}개"
+            reasons.append("얻으면 조합 완성: " + shown)
     if not match["exact"]:
         reasons.append(f"오인식 추정 매칭 ('{match['matched']}')")
     if name in targets:

@@ -275,8 +275,9 @@ def validate_payload(payload):
             if value is not None and not _is_str(value):
                 errors.append(f"{where}.{key}: null이거나 비지 않은 문자열이어야 함")
         source = info.get("source")
-        if not _is_str(source) or not source.startswith("https://kazena.co.kr/"):
-            errors.append(f"{where}.source: kazena.co.kr 주소가 아님 ({source!r})")
+        if not _is_str(source) or not source.startswith(
+                ("https://kazena.co.kr/", "https://loadczn.pages.dev/")):
+            errors.append(f"{where}.source: 허용된 출처 주소가 아님 ({source!r})")
         if not is_iso_date(info.get("updated")):
             errors.append(f"{where}.updated: YYYY-MM-DD 날짜가 아님 ({info.get('updated')!r})")
         for key in ("element", "rarity", "job", "slug"):

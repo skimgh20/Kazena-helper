@@ -170,7 +170,9 @@ object Matching {
             val newCombos = (after - before).sorted()
             if (newCombos.isNotEmpty()) {
                 score += 15
-                reasons.add("얻으면 조합 완성: " + newCombos.joinToString(", "))
+                val shown = newCombos.take(3).joinToString(", ") +
+                    if (newCombos.size > 3) " 외 ${newCombos.size - 3}개" else ""
+                reasons.add("얻으면 조합 완성: " + shown)
             }
         }
         if (!match.exact) reasons.add("오인식 추정 매칭 ('${match.matched}')")
