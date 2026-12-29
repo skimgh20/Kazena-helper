@@ -85,7 +85,8 @@ object Analyzer {
     data class Outcome(
         val text: String,
         val usedSplit: Boolean,
-        val result: Matching.RankResult
+        val result: Matching.RankResult,
+        val advice: Advisor.Advice? = null
     )
 
     fun analyze(
@@ -94,12 +95,16 @@ object Analyzer {
         ocrRegion: (SlotOcr.Region) -> String,
         data: GameData,
         owned: Set<String> = emptySet(),
-        targets: Set<String> = emptySet()
+        targets: Set<String> = emptySet(),
+        party: List<String> = emptyList()
     ): Outcome {
         val split = SlotOcr.ocrWithSplit(width, height, 0, ocrRegion) { text ->
-            Matching.rankChoices(text, data, owned, targets).choices.isNotEmpty()
+            Matching.rankChoices(text, data, owned, targets, party).choices.isNotEmpty() ||
+                Advisor.epiphanyAdvice(text, party, data) != null ||
+                Advisor.eventAdviceFromText(text, party, data) != null
         }
-        val result = Matching.rankChoices(split.text, data, owned, targets)
-        return Outcome(split.text, split.usedSplit, result)
+        // v1.1.0: 번뜩임·이벤트·장비 즉답 조언까지 함께 만든다.
+        val advice = Advisor.advise(split.text, data, party, owned, targets)
+        return Outcome(split.text, split.usedSplit, advice.rank, advice)
     }
 }

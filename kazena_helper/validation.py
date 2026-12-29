@@ -15,6 +15,8 @@ REQUIRED_TOP = (
     "job_role", "combatants_by_job", "unreleased", "tier", "tier_order", "notes",
     "combos", "party_presets", "special_pool", "special_rules", "reroll_verdict",
     "coupons", "pickups", "events", "card_aliases", "cards",
+    "guide_source", "guide_teams", "guide_equipment", "guide_partners",
+    "guide_events", "guide_cards",
 )
 VERDICTS = ("정착", "정착 가능", "리세 고민")
 TAGS = (None, "복제 추천", "제거 추천", "핵심")
@@ -437,7 +439,236 @@ def validate_payload(payload):
         if "optional" in event and not isinstance(event["optional"], bool):
             errors.append(f"{where}.optional: true/false 여야 함")
 
+    _validate_guide_data(errors, payload, roster_set, by_job)
+
     return errors
+
+
+def _validate_guide_data(errors, payload, roster_set, by_job):
+    """CZN 길잡이(loadczn.pages.dev) 데이터 검사 (v0.5.0)."""
+    source = payload.get("guide_source")
+    if not isinstance(source, dict):
+        errors.append("guide_source: 객체가 아님")
+    else:
+        for key in ("site", "url", "retrieved", "note"):
+            if not _is_str(source.get(key)):
+                errors.append(f"guide_source.{key}: 비어 있음")
+        if not is_iso_date(source.get("retrieved")):
+            errors.append("guide_source.retrieved: YYYY-MM-DD 날짜가 아님")
+
+    teams = payload.get("guide_teams")
+    if not isinstance(teams, list) or not teams:
+        errors.append("guide_teams: 비어 있거나 목록이 아님")
+    else:
+        for idx, team in enumerate(teams):
+            where = f"guide_teams[{idx}]"
+            if not isinstance(team, dict):
+                errors.append(f"{where}: 객체가 아님")
+                continue
+            if not _is_str(team.get("name")):
+                errors.append(f"{where}.name: 비어 있음")
+            members = team.get("members")
+            if not isinstance(members, list) or not members:
+                errors.append(f"{where}.members: 비어 있거나 목록이 아님")
+            else:
+                for member in members:
+                    if not _is_str(member) or member not in roster_set:
+                        errors.append(f"{where}.members: 로스터에 없는 전투원 {member!r}")
+            alts = team.get("alternatives")
+            if alts is not None and not isinstance(alts, list):
+                errors.append(f"{where}.alternatives: 목록이 아님")
+
+    equipment = payload.get("guide_equipment")
+    if not isinstance(equipment, dict) or not equipment:
+        errors.append("guide_equipment: 비어 있거나 객체가 아님")
+        equipment = {}
+    for gname, info in equipment.items():
+        where = f"guide_equipment[{gname}]"
+        if not _is_str(gname):
+            errors.append(f"{where}: 장비 이름이 비어 있음")
+        if not isinstance(info, dict):
+            errors.append(f"{where}: 객체가 아님")
+            continue
+        for key in ("slot", "rarity", "effect"):
+            if not _is_str(info.get(key)):
+                errors.append(f"{where}.{key}: 비어 있음")
+        if info.get("rarity") not in ("신화", "전설", "희귀", "일반"):
+            errors.append(f"{where}.rarity: 알 수 없는 등급 {info.get('rarity')!r}")
+        if info.get("slot") not in ("무기", "방어구", "장신구"):
+            errors.append(f"{where}.slot: 알 수 없는 부위 {info.get('slot')!r}")
+        if not isinstance(info.get("how"), str):
+            errors.append(f"{where}.how: 문자열이 아님")
+
+    aliases = payload.get("guide_gear_aliases", {})
+    if not isinstance(aliases, dict):
+        errors.append("guide_gear_aliases: 객체가 아님")
+    else:
+        for alias, target in aliases.items():
+            if not _is_str(alias) or not _is_str(target):
+                errors.append(f"guide_gear_aliases: 빈 값 ({alias!r})")
+            elif target not in equipment:
+                errors.append(f"guide_gear_aliases[{alias!r}]: 실제 장비 {target!r}가 없음")
+
+    partners = payload.get("guide_partners")
+    if not isinstance(partners, dict) or not partners:
+        errors.append("guide_partners: 비어 있거나 객체가 아님")
+    else:
+        for pname, info in partners.items():
+            where = f"guide_partners[{pname}]"
+            if not isinstance(info, dict):
+                errors.append(f"{where}: 객체가 아님")
+                continue
+            if not _is_str(info.get("cls")):
+                errors.append(f"{where}.cls: 비어 있음")
+            if not isinstance(info.get("rarity"), int) or isinstance(info.get("rarity"), bool):
+                errors.append(f"{where}.rarity: 정수가 아님")
+
+    # 전투원별 추천 장비(guide.gear)의 장비 이름이 실제 장비 DB에 있어야 한다.
+    combatant_cards = (payload.get("cards") or {}).get("combatant_cards") or {}
+    if isinstance(combatant_cards, dict):
+        for name, info in combatant_cards.items():
+            if not isinstance(info, dict):
+                continue
+            guide = info.get("guide")
+            if not isinstance(guide, dict):
+                continue
+            gear = guide.get("gear")
+            if gear is None:
+                continue
+            if not isinstance(gear, dict):
+                errors.append(f"cards.combatant_cards[{name}].guide.gear: 객체가 아님")
+                continue
+            for slot, items in gear.items():
+                if not isinstance(items, list):
+                    errors.append(f"cards.combatant_cards[{name}].guide.gear[{slot}]: 목록이 아님")
+                    continue
+                for item in items:
+                    if not _is_str(item):
+                        errors.append(f"cards.combatant_cards[{name}].guide.gear[{slot}]: 빈 값")
+                    elif item not in equipment and item not in aliases:
+                        errors.append(
+                            f"cards.combatant_cards[{name}].guide.gear[{slot}]: "
+                            f"장비 DB에 없는 이름 {item!r}"
+                        )
+            partner_aliases = payload.get("guide_partner_aliases", {}) or {}
+            for p in guide.get("partners") or []:
+                resolved_partner = partner_aliases.get(p, p) if isinstance(p, str) else p
+                if not _is_str(p) or resolved_partner not in partners:
+                    errors.append(
+                        f"cards.combatant_cards[{name}].guide.partners: 파트너 DB에 없는 이름 {p!r}"
+                    )
+
+    guide_events = payload.get("guide_events")
+    if not isinstance(guide_events, list) or not guide_events:
+        errors.append("guide_events: 비어 있거나 목록이 아님")
+        guide_events = []
+    seen_events = set()
+    for idx, event in enumerate(guide_events):
+        where = f"guide_events[{idx}]"
+        if not isinstance(event, dict):
+            errors.append(f"{where}: 객체가 아님")
+            continue
+        area, ename = event.get("area"), event.get("name")
+        if not _is_str(area):
+            errors.append(f"{where}.area: 비어 있음")
+        if not _is_str(ename):
+            errors.append(f"{where}.name: 비어 있음")
+        if _is_str(area) and _is_str(ename):
+            key = (area, ename)
+            if key in seen_events:
+                errors.append(f"{where}: 이벤트 중복 {area} / {ename}")
+            seen_events.add(key)
+        steps = event.get("steps")
+        if not isinstance(steps, list) or not steps:
+            errors.append(f"{where}.steps: 비어 있거나 목록이 아님")
+            continue
+        for sidx, step in enumerate(steps):
+            swhere = f"{where}.steps[{sidx}]"
+            if not isinstance(step, dict):
+                errors.append(f"{swhere}: 객체가 아님")
+                continue
+            if not isinstance(step.get("stage"), str):
+                errors.append(f"{swhere}.stage: 문자열이 아님")
+            if not isinstance(step.get("choice"), str):
+                errors.append(f"{swhere}.choice: 문자열이 아님")
+            item = step.get("item")
+            if not _is_str(item):
+                errors.append(f"{swhere}.item: 비어 있음")
+            elif item not in equipment:
+                errors.append(f"{swhere}.item: 장비 DB에 없는 이름 {item!r}")
+            else:
+                info = equipment[item]
+                for field in ("rarity", "slot", "effect"):
+                    if step.get(field) != info.get(field):
+                        errors.append(
+                            f"{swhere}.{field}: 장비 DB의 값과 다름 ({item})"
+                        )
+
+    guide_cards = payload.get("guide_cards")
+    if not isinstance(guide_cards, dict) or not guide_cards:
+        errors.append("guide_cards: 비어 있거나 객체가 아님")
+        guide_cards = {}
+    for cname, box in guide_cards.items():
+        where = f"guide_cards[{cname}]"
+        if cname not in roster_set:
+            errors.append(f"{where}: 로스터에 없는 전투원")
+            continue
+        if not isinstance(box, dict):
+            errors.append(f"{where}: 객체가 아님")
+            continue
+        cards_list = box.get("cards")
+        if not isinstance(cards_list, list) or not cards_list:
+            errors.append(f"{where}.cards: 비어 있거나 목록이 아님")
+            continue
+        seen_titles = set()
+        for cidx, card in enumerate(cards_list):
+            cwhere = f"{where}.cards[{cidx}]"
+            if not isinstance(card, dict):
+                errors.append(f"{cwhere}: 객체가 아님")
+                continue
+            title = card.get("name")
+            if not _is_str(title):
+                errors.append(f"{cwhere}.name: 비어 있음")
+            elif title in seen_titles:
+                errors.append(f"{cwhere}: 카드 이름 중복 {title!r}")
+            else:
+                seen_titles.add(title)
+            for key in ("cost", "type", "effect"):
+                if not _is_str(card.get(key)):
+                    errors.append(f"{cwhere}.{key}: 비어 있음")
+            tags = card.get("tags")
+            if not isinstance(tags, list) or any(not isinstance(t, str) for t in tags):
+                errors.append(f"{cwhere}.tags: 문자열 목록이 아님")
+            for key in ("start", "mythic", "gen"):
+                if key in card and not isinstance(card[key], bool):
+                    errors.append(f"{cwhere}.{key}: true/false 여야 함")
+            eps = card.get("epiphanies")
+            if eps is None:
+                continue
+            if not isinstance(eps, list):
+                errors.append(f"{cwhere}.epiphanies: 목록이 아님")
+                continue
+            numbers = []
+            for eidx, ep in enumerate(eps):
+                ewhere = f"{cwhere}.epiphanies[{eidx}]"
+                if not isinstance(ep, dict):
+                    errors.append(f"{ewhere}: 객체가 아님")
+                    continue
+                n = ep.get("n")
+                if not isinstance(n, int) or isinstance(n, bool) or not (1 <= n <= 5):
+                    errors.append(f"{ewhere}.n: 1~5 정수가 아님 ({n!r})")
+                else:
+                    numbers.append(n)
+                for key in ("cost", "type", "effect"):
+                    if not _is_str(ep.get(key)):
+                        errors.append(f"{ewhere}.{key}: 비어 있음")
+                etags = ep.get("tags")
+                if not isinstance(etags, list) or any(not isinstance(t, str) for t in etags):
+                    errors.append(f"{ewhere}.tags: 문자열 목록이 아님")
+            if len(eps) != 5 or sorted(numbers) != [1, 2, 3, 4, 5]:
+                errors.append(
+                    f"{cwhere}.epiphanies: 번뜩임 1~5 다섯 개여야 함 (지금 {sorted(numbers)})"
+                )
 
 
 def file_bytes_lf(path):

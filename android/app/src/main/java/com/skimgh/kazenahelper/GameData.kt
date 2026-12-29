@@ -62,7 +62,63 @@ data class CombatantCards(
     val updated: String,
     val element: String?,
     val rarity: String?,
-    val job: String?
+    val job: String?,
+    val guide: GuideInfo? = null
+)
+
+/** CZN 길잡이 장비 DB 한 줄 (v0.5.0). */
+data class EquipInfo(
+    val name: String,
+    val slot: String,
+    val rarity: String,
+    val effect: String,
+    val how: String
+)
+
+/** CZN 길잡이 파트너 한 줄. */
+data class PartnerInfo(val name: String, val cls: String, val rarity: Int)
+
+/** 미확인 구역 이벤트의 단계·선택지·보상 장비 한 줄. */
+data class GuideStep(
+    val stage: String,
+    val choice: String,
+    val item: String,
+    val rarity: String,
+    val slot: String,
+    val effect: String
+)
+
+/** 미확인 구역 이벤트 하나 (예: 숲이 묻는다). */
+data class GuideEvent(val area: String, val name: String, val steps: List<GuideStep>)
+
+/** 고유 카드의 번뜩임 1~5 변형 하나. */
+data class GuideEpiphany(
+    val n: Int,
+    val cost: String,
+    val type: String,
+    val tags: List<String>,
+    val effect: String
+)
+
+/** 전투원의 고유 카드 하나 (기본 효과 + 번뜩임 1~5). */
+data class GuideCard(
+    val name: String,
+    val cost: String,
+    val type: String,
+    val tags: List<String>,
+    val effect: String,
+    val start: Boolean,
+    val mythic: Boolean,
+    val gen: Boolean,
+    val epiphanies: List<GuideEpiphany>
+)
+
+/** 전투원 추천 정보 (역할·속성·추천 파트너·추천 장비). */
+data class GuideInfo(
+    val role: String,
+    val attr: String,
+    val partners: List<String>,
+    val gear: Map<String, List<String>>
 )
 
 /**
@@ -245,10 +301,126 @@ class GameData(payload: JSONObject) {
                     updated = o.optString("updated", ""),
                     element = nonEmptyOrNull(o, "element"),
                     rarity = nonEmptyOrNull(o, "rarity"),
-                    job = nonEmptyOrNull(o, "job")
+                    job = nonEmptyOrNull(o, "job"),
+                    guide = o.optJSONObject("guide")?.let { g ->
+                        val gear = LinkedHashMap<String, List<String>>()
+                        val gearObj = g.optJSONObject("gear")
+                        if (gearObj != null) for (slot in gearObj.keys()) {
+                            gear[slot] = gearObj.optJSONArray(slot).toStringList()
+                        }
+                        GuideInfo(
+                            role = g.optString("role", ""),
+                            attr = g.optString("attr", ""),
+                            partners = g.optJSONArray("partners").toStringList(),
+                            gear = gear
+                        )
+                    }
                 )
             }
         }
+    }
+
+    val guideTeamsCount: Int = guideTeams.size
+
+    /** CZN 길잡이 장비 DB 512종 (이름 → 정보). */
+    val guideEquipment: Map<String, EquipInfo> = LinkedHashMap<String, EquipInfo>().also { map ->
+        payload.optJSONObject("guide_equipment")?.let { obj ->
+            for (name in obj.keys()) {
+                val o = obj.optJSONObject(name) ?: continue
+                map[name] = EquipInfo(
+                    name = name,
+                    slot = o.optString("slot", ""),
+                    rarity = o.optString("rarity", ""),
+                    effect = o.optString("effect", ""),
+                    how = o.optString("how", "")
+                )
+            }
+        }
+    }
+
+    val guidePartners: Map<String, PartnerInfo> = LinkedHashMap<String, PartnerInfo>().also { map ->
+        payload.optJSONObject("guide_partners")?.let { obj ->
+            for (name in obj.keys()) {
+                val o = obj.optJSONObject(name) ?: continue
+                map[name] = PartnerInfo(name, o.optString("cls", ""), o.optInt("rarity", 0))
+            }
+        }
+    }
+
+    val guideGearAliases: Map<String, String> = stringMap(payload.optJSONObject("guide_gear_aliases"))
+    val guidePartnerAliases: Map<String, String> = stringMap(payload.optJSONObject("guide_partner_aliases"))
+
+    /** 미확인 구역 이벤트 보상 DB 75개 (10개 지역). */
+    val guideEvents: List<GuideEvent> = payload.optJSONArray("guide_events").let { arr ->
+        val out = ArrayList<GuideEvent>()
+        if (arr != null) for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val steps = ArrayList<GuideStep>()
+            val stepArr = o.optJSONArray("steps")
+            if (stepArr != null) for (j in 0 until stepArr.length()) {
+                val s = stepArr.optJSONObject(j) ?: continue
+                steps.add(
+                    GuideStep(
+                        stage = s.optString("stage", ""),
+                        choice = s.optString("choice", ""),
+                        item = s.optString("item", ""),
+                        rarity = s.optString("rarity", ""),
+                        slot = s.optString("slot", ""),
+                        effect = s.optString("effect", "")
+                    )
+                )
+            }
+            out.add(GuideEvent(o.optString("area", ""), o.optString("name", ""), steps))
+        }
+        out
+    }
+
+    /** 전투원 이름 → 고유 카드 목록 (41명, 에테아 없음). */
+    val guideCards: Map<String, List<GuideCard>> = LinkedHashMap<String, List<GuideCard>>().also { map ->
+        payload.optJSONObject("guide_cards")?.let { obj ->
+            for (name in obj.keys()) {
+                val box = obj.optJSONObject(name) ?: continue
+                val arr = box.optJSONArray("cards") ?: continue
+                val cards = ArrayList<GuideCard>()
+                for (i in 0 until arr.length()) {
+                    val c = arr.optJSONObject(i) ?: continue
+                    val eps = ArrayList<GuideEpiphany>()
+                    val epArr = c.optJSONArray("epiphanies")
+                    if (epArr != null) for (j in 0 until epArr.length()) {
+                        val e = epArr.optJSONObject(j) ?: continue
+                        eps.add(
+                            GuideEpiphany(
+                                n = e.optInt("n", 0),
+                                cost = e.optString("cost", ""),
+                                type = e.optString("type", ""),
+                                tags = e.optJSONArray("tags").toStringList(),
+                                effect = e.optString("effect", "")
+                            )
+                        )
+                    }
+                    cards.add(
+                        GuideCard(
+                            name = c.optString("name", ""),
+                            cost = c.optString("cost", ""),
+                            type = c.optString("type", ""),
+                            tags = c.optJSONArray("tags").toStringList(),
+                            effect = c.optString("effect", ""),
+                            start = c.optBoolean("start", false),
+                            mythic = c.optBoolean("mythic", false),
+                            gen = c.optBoolean("gen", false),
+                            epiphanies = eps
+                        )
+                    )
+                }
+                map[name] = cards
+            }
+        }
+    }
+
+    fun guideCardTitles(): List<String> {
+        val out = ArrayList<String>()
+        for (cards in guideCards.values) for (c in cards) if (c.name.isNotEmpty()) out.add(c.name)
+        return out
     }
 
     val copyCards: List<String> = payload.optJSONObject("cards")?.optJSONArray("copy_cards").toStringList()
@@ -284,6 +456,12 @@ class GameData(payload: JSONObject) {
         fun nonEmptyOrNull(o: JSONObject, key: String): String? {
             val v = strOrNull(o, key) ?: return null
             return if (v.isEmpty()) null else v
+        }
+
+        fun stringMap(obj: JSONObject?): Map<String, String> {
+            val out = LinkedHashMap<String, String>()
+            if (obj != null) for (key in obj.keys()) out[key] = obj.optString(key, "")
+            return out
         }
 
         fun JSONArray?.toStringList(): List<String> {

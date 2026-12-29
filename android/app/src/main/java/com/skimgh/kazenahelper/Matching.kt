@@ -324,7 +324,7 @@ object Matching {
         return null
     }
 
-    private fun positionLabel(index: Int, total: Int, segment: String): String {
+    internal fun positionLabel(index: Int, total: Int, segment: String): String {
         val pos = when (total) {
             3 -> listOf("왼쪽", "가운데", "오른쪽")[index]
             2 -> listOf("왼쪽", "오른쪽")[index]
@@ -336,14 +336,14 @@ object Matching {
         return "$pos ${if (isCard) "카드" else "선택지"}"
     }
 
-    private fun segmentName(segment: String, index: Int, total: Int): String {
+    internal fun segmentName(segment: String, index: Int, total: Int): String {
         val label = positionLabel(index, total, segment)
         val name = confidentName(segment)
         return if (name != null) "$label · $name" else label
     }
 
-    /** 효과 문구 점수. 근거 키워드가 하나도 없으면 null. */
-    private fun effectChoice(segment: String, index: Int, total: Int): Choice? {
+    /** 효과 문구 기본 점수(소수 포함)와 이유. 근거 키워드가 하나도 없으면 null. */
+    internal fun effectScore(segment: String): Pair<Double, List<String>>? {
         var score = 0.0
         val reasons = ArrayList<String>()
         var matched = false
@@ -429,6 +429,23 @@ object Matching {
         }
         if (!matched) return null
         reasons.add("효과 문구 기준 비교 (등급 데이터 미확인)")
+        return Pair(score, reasons)
+    }
+
+    /** 효과 문구 점수 Choice (v1.1.0: 내 파티 역할 보정 포함). */
+    private fun effectChoice(
+        segment: String, index: Int, total: Int, data: GameData, party: List<String>
+    ): Choice? {
+        val raw = effectScore(segment) ?: return null
+        var score = raw.first
+        val reasons = ArrayList(raw.second)
+        if (party.isNotEmpty()) {
+            val (bonus, partyReasons) = Roles.partyRoleBonus(data, segment, party)
+            if (bonus != 0.0) {
+                score += bonus
+                reasons.addAll(partyReasons)
+            }
+        }
         return Choice(
             kind = "효과 비교",
             name = segmentName(segment, index, total),
@@ -439,11 +456,14 @@ object Matching {
         )
     }
 
-    private fun rankEffectChoices(text: String): RankResult? {
+    /** 효과 문구 하나의 기본 점수·이유 (Advisor 가 번뜩임 보정 문구 채점에 쓴다). */
+    fun scoreEffectText(text: String): Pair<Double, List<String>>? = effectScore(text)
+
+    private fun rankEffectChoices(text: String, data: GameData, party: List<String>): RankResult? {
         val segments = splitChoiceSegments(text)
         val choices = ArrayList<Choice>()
         for ((i, segment) in segments.withIndex()) {
-            val choice = effectChoice(segment, i, segments.size)
+            val choice = effectChoice(segment, i, segments.size, data, party)
             if (choice != null) choices.add(choice)
         }
         if (choices.isEmpty()) return null
@@ -477,7 +497,8 @@ object Matching {
         text: String,
         data: GameData,
         owned: Set<String> = emptySet(),
-        targets: Set<String> = emptySet()
+        targets: Set<String> = emptySet(),
+        party: List<String> = emptyList()
     ): RankResult {
         val combatantMatches = matchNames(text, data.allCombatants)
         // 구 표기 별칭(예: 숨 고르기)도 정식 이름으로 판정한다.
@@ -511,7 +532,7 @@ object Matching {
             // 이름 데이터가 없는 운명·장비·이벤트 선택지는 효과 문구로 비교한다.
             // 번뜩임처럼 같은 카드 이름만 있고 추천 근거가 없을 때도 마찬가지다.
             if (splitChoiceSegments(text).size >= 2 || choices.isEmpty()) {
-                val effectResult = rankEffectChoices(text)
+                val effectResult = rankEffectChoices(text, data, party)
                 if (effectResult != null && effectResult.pick != null) return effectResult
                 if (choices.isEmpty() && effectResult != null) return effectResult
             }

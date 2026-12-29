@@ -132,8 +132,8 @@ class MainActivityTest {
         assertNotNull(toggle)
         assertEquals("오버레이 시작", (toggle as TextView).text.toString())
         assertTrue(hasTextContaining(activity, "권한 상태"))
-        // 4개 탭
-        for (i in 0..3) assertNotNull("탭 $i", findByTag(activity, "tab_$i"))
+        // 5개 탭 (v1.1.0에서 검색 탭 추가)
+        for (i in 0..4) assertNotNull("탭 $i", findByTag(activity, "tab_$i"))
     }
 
     @Test
@@ -182,7 +182,7 @@ class MainActivityTest {
     @Test
     fun characterTabSearchFilterAndExpand() {
         val activity = launch()
-        clickTab(activity, 1)
+        clickTab(activity, 2)
         val edit = findByTag(activity, "edit_combat_search") as EditText
         edit.setText("베로니카")
         assertNotNull(findByTag(activity, "combat_row_베로니카"))
@@ -203,7 +203,7 @@ class MainActivityTest {
     @Test
     fun characterTabJobFilterAndSpecialPool() {
         val activity = launch()
-        clickTab(activity, 1)
+        clickTab(activity, 2)
         // 직업 필터: 뱅가드
         findByTag(activity, "filter_chip_뱅가드")!!.performClick()
         assertNotNull(findByTag(activity, "combat_row_칼리페"))
@@ -222,7 +222,7 @@ class MainActivityTest {
     @Test
     fun checkTabPresetTogglesFavoritesAndTargets() {
         val activity = launch()
-        clickTab(activity, 2)
+        clickTab(activity, 3)
         // 프리셋: 메이린·베로니카·레이
         val preset = findByText(activity, "메이린·베로니카·레이")
         assertNotNull(preset)
@@ -263,7 +263,7 @@ class MainActivityTest {
     @Test
     fun scheduleTabShowsCouponDDayAndSyncButton() {
         val activity = launch()
-        clickTab(activity, 3)
+        clickTab(activity, 4)
         assertTrue(hasTextContaining(activity, "ROAD2027MAP"))
         assertTrue(hasTextContaining(activity, "크리스탈 1,000개"))
         assertTrue(hasTextContaining(activity, "시즌6 픽업 일정"))
@@ -284,10 +284,10 @@ class MainActivityTest {
     @Test
     fun tabSwitchingKeepsDataConsistent() {
         val activity = launch()
-        clickTab(activity, 3)
-        assertTrue(hasTextContaining(activity, "기준일 2026-12-27"))
-        clickTab(activity, 1)
-        assertTrue(hasTextContaining(activity, "카드 데이터 기준일 2026-12-27"))
+        clickTab(activity, 4)
+        assertTrue(hasTextContaining(activity, "기준일 2026-12-29"))
+        clickTab(activity, 2)
+        assertTrue(hasTextContaining(activity, "카드 데이터 기준일 2026-12-29"))
         clickTab(activity, 0)
         assertTrue(hasTextContaining(activity, "플로팅 버블"))
     }
@@ -301,7 +301,9 @@ class MainActivityTest {
         assertTrue(hasTextContaining(activity, "게임 중 버블 톡"))
         assertTrue(hasTextContaining(activity, "캐릭·카드 탭"))
         assertTrue(hasTextContaining(activity, "체크·일정 탭"))
-        assertTrue(hasTextContaining(activity, "1순위 추천과 이유 한 줄"))
+        assertTrue(hasTextContaining(activity, "1순위와 이유"))
+        assertTrue(hasTextContaining(activity, "누구에게 줄지"))
+        assertTrue(hasTextContaining(activity, "검색 탭"))
         // 내 파티 제거·선택 한눈에 (파티 없음 → 역할별 기본)
         assertTrue(hasTextContaining(activity, "내 파티 제거·선택 한눈에"))
         assertTrue(hasTextContaining(activity, "역할별 기본 가이드"))
@@ -315,7 +317,7 @@ class MainActivityTest {
         assertTrue(hasTextContaining(activity, "중심부 — 물음표(사건) 위주로 복제·신 번뜩임을 노려"))
         assertTrue(hasTextContaining(activity, "'기억 소거' 대신 '심리 상담' 선택"))
         // 헤더 버전
-        assertTrue(hasTextContaining(activity, "v1.0.5"))
+        assertTrue(hasTextContaining(activity, "v1.1.0"))
     }
 
     @Test
@@ -348,7 +350,7 @@ class MainActivityTest {
     @Test
     fun checkTabSubtitlesArePlainAndConcise() {
         val activity = launch()
-        clickTab(activity, 2)
+        clickTab(activity, 3)
         assertTrue(hasTextContaining(activity, "즐겨찾기 0명 · 내 파티를 골라 두면 인식 결과에 표시돼."))
         assertTrue(hasTextContaining(activity, "목표 0장 · 목표 카드를 골라 두면 인식 결과에 표시돼."))
         assertFalse("옛 기술적 문구가 남아 있음", hasTextContaining(activity, "표시가 붙어. 점수는 바뀌지 않아"))
@@ -357,7 +359,7 @@ class MainActivityTest {
     @Test
     fun privacyCopyInUiHasNoPersonalNames() {
         val activity = launch()
-        for (tab in 0..3) {
+        for (tab in 0..4) {
             clickTab(activity, tab)
             val texts = allViews(activity.window.decorView).filterIsInstance<TextView>().joinToString("\n") { it.text.toString() }
             for (word in listOf("달래", "까망이", "뮤즈")) {

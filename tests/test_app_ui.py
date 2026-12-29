@@ -49,8 +49,8 @@ class AppUiTest(unittest.TestCase):
         cls.tmp.cleanup()
 
     def test_tabs(self):
-        # 가이드·보유·추천·리세·인식·카드·체크·일정 = 8탭
-        self.assertEqual(self.app.notebook.index("end"), 8)
+        # 가이드·보유·추천·리세·인식·카드·검색·체크·일정 = 9탭 (v0.5.0 검색 탭 추가)
+        self.assertEqual(self.app.notebook.index("end"), 9)
 
     def test_capture_without_window_shows_guidance(self):
         if capture.is_windows():

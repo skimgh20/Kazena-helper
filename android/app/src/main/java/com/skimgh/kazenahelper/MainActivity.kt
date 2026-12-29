@@ -45,7 +45,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         /** 앱 시작 시 백그라운드 자동 동기화(하루 1회). 단위 테스트에서는 끈다. */
         var autoSyncEnabled: Boolean = true
-        const val VERSION_FALLBACK = "1.0.5"
+        const val VERSION_FALLBACK = "1.1.0"
         const val PREFS_AUTO_SYNC = "kazena_auto_sync"
         const val KEY_AUTO_SYNC_ENABLED = "enabled"
         const val KEY_AUTO_SYNC_LAST_DAY = "last_day"
@@ -75,14 +75,21 @@ class MainActivity : AppCompatActivity() {
     // 수동 판정(홈 탭) — 입력 글자는 onResume 재구성에도 남게 상태로 들고 있는다.
     private var manualInputText = ""
     private var manualResult: Matching.RankResult? = null
+    private var manualAdvice: Advisor.Advice? = null
     private var manualOcrText: String? = null
     private var manualError: String? = null
     private var manualLoading = false
+
+    // 빠른 검색 탭 (v1.1.0) — 검색어·결과를 탭 전환에도 유지한다.
+    private var searchQuery = ""
+    private var searchLines: List<String>? = null
+    private var searchLoading = false
 
     // 지금 화면에 붙어 있는 하위 컨테이너(부분 갱신용)
     private var combatListHolder: LinearLayout? = null
     private var checklistCardHolder: LinearLayout? = null
     private var manualResultHolder: LinearLayout? = null
+    private var searchResultHolder: LinearLayout? = null
 
     private lateinit var contentContainer: FrameLayout
     private lateinit var tabBar: LinearLayout
@@ -233,7 +240,7 @@ class MainActivity : AppCompatActivity() {
         return header
     }
 
-    private fun tabTitles() = listOf("홈·오버레이", "캐릭·카드", "체크", "일정·쿠폰")
+    private fun tabTitles() = listOf("홈·오버레이", "검색", "캐릭·카드", "체크", "일정·쿠폰")
 
     /**
      * 하단 탭바: 4칸 모두 같은 폭(weight 1)의 탭 컨테이너 안에서
@@ -287,11 +294,13 @@ class MainActivity : AppCompatActivity() {
         combatListHolder = null
         checklistCardHolder = null
         manualResultHolder = null
+        searchResultHolder = null
         contentContainer.removeAllViews()
         val view: View = when (currentTab) {
             0 -> buildHomeTab()
-            1 -> buildCharacterTab()
-            2 -> buildCheckTab()
+            1 -> buildSearchTab()
+            2 -> buildCharacterTab()
+            3 -> buildCheckTab()
             else -> buildScheduleTab()
         }
         contentContainer.addView(view)
@@ -451,7 +460,7 @@ class MainActivity : AppCompatActivity() {
         card.addView(
             guideNumberRow(
                 "1", "게임 중 버블 톡",
-                "카오스 번뜩임(카드 3장)이나 리세 결과가 떴을 때 화면 옆 버블을 누르면, 화면을 읽어 1순위 추천과 이유 한 줄을 게임 위에 띄워.",
+                "번뜩임 3장, 카오스 '?' 이벤트, 장비가 떴을 때 버블을 누르면 화면을 읽어 1순위와 이유, 누구에게 줄지(이벤트 보상까지) 게임 위에 띄워.",
                 Palette.TEAL
             )
         )
@@ -467,6 +476,13 @@ class MainActivity : AppCompatActivity() {
                 "3", "체크·일정 탭",
                 "내 파티와 목표 카드를 체크해 두면 인식 결과에 표시되고, 쿠폰·픽업 마감 D-Day를 모아 봐.",
                 Palette.GOLD
+            )
+        )
+        card.addView(
+            guideNumberRow(
+                "4", "검색 탭",
+                "이벤트·장비·번뜩임 이름을 직접 적어 1초 만에 찾고, 내 파티 3명 중 누구에게 추천인지 확인해.",
+                Palette.ACCENT
             )
         )
         return card
@@ -662,7 +678,13 @@ class MainActivity : AppCompatActivity() {
             renderManualResult()
             return
         }
-        manualResult = Matching.rankChoices(text, d, owned = emptySet(), targets = checklistTargets())
+        // v1.1.0: 이벤트·번뜩임·장비 즉답 조언까지 함께 판정한다.
+        val advice = Advisor.advise(
+            text, d, Advisor.partyOf(checklist.favorites, d),
+            owned = emptySet(), targets = checklistTargets()
+        )
+        manualAdvice = advice
+        manualResult = advice.rank
         manualOcrText = null
         manualError = null
         manualLoading = false
@@ -685,6 +707,7 @@ class MainActivity : AppCompatActivity() {
         manualLoading = true
         manualError = null
         manualResult = null
+        manualAdvice = null
         manualOcrText = null
         renderManualResult()
         ioExecute(onRejected = {
@@ -707,13 +730,15 @@ class MainActivity : AppCompatActivity() {
                         { region -> MlKitOcr.cropAndRecognize(scaled, region) },
                         data = d,
                         owned = emptySet(),
-                        targets = (cl.favorites + cl.targets).toSet()
+                        targets = (cl.favorites + cl.targets).toSet(),
+                        party = Advisor.partyOf(cl.favorites, d)
                     )
                 } finally {
                     if (scaled !== raw) scaled.recycle()
                 }
                 mainHandler.post {
                     manualLoading = false
+                    manualAdvice = outcome.advice
                     manualResult = outcome.result
                     manualOcrText = outcome.text
                     manualError = null
@@ -752,11 +777,29 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val result = manualResult ?: return
+        val advice = manualAdvice
+        if (advice != null && advice.primary != "rank" && advice.primary != "none") {
+            holder.addView(space(12))
+            holder.addView(textView(advice.headline, 17f, Palette.TEAL, true))
+            if (advice.summary.isNotEmpty()) {
+                holder.addView(textView(advice.summary, 13f, Palette.TEXT).apply { layoutParams = marginParams(top = 4) })
+            }
+            val details = textView(advice.lines.joinToString("\n"), 12f, Palette.MUTED)
+            details.setLineSpacing(dpF(2f), 1f)
+            holder.addView(details.apply { layoutParams = marginParams(top = 8) })
+            val ocrText = manualOcrText
+            if (ocrText != null) {
+                holder.addView(space(8))
+                holder.addView(textView("인식 원문", 12f, Palette.MUTED, true))
+                holder.addView(textView(ocrText.ifEmpty { "(아무 글자도 못 읽었어)" }, 12f, Palette.MUTED).apply { layoutParams = marginParams(top = 4) })
+            }
+            return
+        }
         holder.addView(space(12))
         val pick = result.pick
         holder.addView(
             textView(
-                if (pick != null) "1순위: ${pick.name} (${pick.kind})" else "1순위 판정 불가 (미확인)",
+                advice?.headline ?: (if (pick != null) "1순위: ${pick.name} (${pick.kind})" else "1순위 판정 불가 (미확인)"),
                 if (pick != null) 18f else 16f,
                 if (pick != null) Palette.TEAL else Palette.GOLD,
                 true
@@ -793,7 +836,129 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ---------------------------------------------------------------- 탭 1: 캐릭 · 카드
+    // ---------------------------------------------------------------- 탭 1: 검색 (이벤트 · 장비 · 번뜩임)
+
+    private fun buildSearchTab(): View {
+        val d = data ?: return errorView()
+        val scroll = ScrollView(this)
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(4), dp(14), dp(24))
+        }
+        scroll.addView(col)
+
+        col.addView(
+            textView(
+                "이벤트 · 장비 · 번뜩임을 이름으로 1초 만에 찾아. 이름·효과 문구 일부만 적어도 돼.",
+                13f, Palette.TEXT, true
+            )
+        )
+        val party = Advisor.partyOf(checklist.favorites, d)
+        val partyText = if (party.isNotEmpty()) {
+            "내 파티: " + party.joinToString(" · ") + " (체크 탭에서 바꿀 수 있어)"
+        } else {
+            "내 파티 없음 — 체크 탭에서 즐겨찾기 전투원 3명을 골라줘"
+        }
+        col.addView(
+            textView(partyText, 12f, if (party.isNotEmpty()) Palette.TEAL else Palette.MUTED).apply {
+                layoutParams = marginParams(top = 4)
+                tag = "search_party_line"
+            }
+        )
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = marginParams(top = 10)
+        }
+        val edit = EditText(this).apply {
+            hint = "예: 숲이 묻는다, 심록의 밤, 화룡의 보석"
+            setText(searchQuery)
+            setSelection(text.length)
+            setTextColor(Palette.TEXT)
+            setHintTextColor(Palette.MUTED)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setBackground(roundedBg(Palette.SURFACE2, 12f, 1f, Palette.BORDER))
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            isSingleLine = true
+            tag = "edit_search"
+            addTextChangedListener(afterTextChanged { s -> searchQuery = s.toString() })
+        }
+        row.addView(edit, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(hspace(8))
+        row.addView(
+            pillButton("검색", Palette.TEAL, Palette.BG, null, 13f) {
+                runSearch()
+            }.apply { tag = "search_btn" }
+        )
+        col.addView(row)
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = marginParams(top = 8)
+        }
+        btnRow.addView(
+            pillButton("이벤트 목록", Palette.SURFACE2, Palette.TEXT, Palette.BORDER, 12f) {
+                runSearch(overview = true)
+            }.apply { tag = "search_overview_btn" }
+        )
+        btnRow.addView(hspace(8))
+        btnRow.addView(
+            textView("예: 숲이 묻는다 · 심록의 밤 · 치유 · 번뜩임", 11f, Palette.MUTED)
+        )
+        col.addView(btnRow)
+
+        val holder = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackground(roundedBg(Palette.SURFACE, 14f, 1f, Palette.BORDER))
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = marginParams(top = 10)
+            tag = "search_result_holder"
+        }
+        col.addView(holder)
+        searchResultHolder = holder
+        renderSearchResult(holder)
+        return scroll
+    }
+
+    private fun runSearch(overview: Boolean = false) {
+        val d = data ?: return
+        val party = Advisor.partyOf(checklist.favorites, d)
+        if (overview || searchQuery.trim().isEmpty()) {
+            searchLines = Advisor.eventsOverview(d) +
+                listOf("", "위 검색 칸에 이벤트·장비·번뜩임 이름을 적고 검색을 눌러줘.")
+            searchResultHolder?.let { renderSearchResult(it) }
+            return
+        }
+        if (searchLoading) return
+        val query = searchQuery.trim()
+        searchLoading = true
+        ioExecute(
+            onRejected = { searchLoading = false },
+            task = {
+                val result = Advisor.searchAll(query, party, d)
+                mainHandler.post {
+                    searchLoading = false
+                    searchLines = result.lines
+                    searchResultHolder?.let { renderSearchResult(it) }
+                }
+            }
+        )
+    }
+
+    private fun renderSearchResult(holder: LinearLayout) {
+        holder.removeAllViews()
+        val d = data ?: return
+        val lines = searchLines ?: Advisor.eventsOverview(d)
+        val tv = textView(lines.joinToString("\n"), 12.5f, Palette.TEXT)
+        tv.setLineSpacing(dpF(3f), 1f)
+        tv.setTextIsSelectable(true)
+        tv.tag = "search_result_text"
+        holder.addView(tv)
+    }
+
+    // ---------------------------------------------------------------- 탭 2: 캐릭 · 카드
 
     private fun buildCharacterTab(): View {
         val d = data ?: return errorView()
@@ -1021,6 +1186,62 @@ class MainActivity : AppCompatActivity() {
             box.addView(space(8))
             box.addView(textView("번뜩임 가이드", 12f, Palette.MUTED, true))
             box.addView(textView(best, 12f, Palette.TEXT).apply { layoutParams = marginParams(top = 3) })
+        }
+        // v1.1.0: CZN 길잡이 고유 카드·번뜩임 1~5 실제 효과와 추천 장비·파트너
+        val guideCards = d.guideCards[name] ?: emptyList()
+        if (guideCards.isNotEmpty()) {
+            box.addView(space(10))
+            box.addView(textView("고유 카드 · 번뜩임 1~5 (CZN 길잡이)", 12f, Palette.MUTED, true))
+            for (card in guideCards) {
+                var head = card.name + " (" + card.cost + "코스트 " + card.type
+                if (card.tags.isNotEmpty()) head += ", " + card.tags.joinToString(" / ")
+                head += ")"
+                if (card.mythic) head += " · 신화 전용"
+                if (card.gen) head += " · 생성 카드"
+                box.addView(textView("· " + head, 12.5f, Palette.TEXT, true).apply {
+                    layoutParams = marginParams(top = 6)
+                })
+                box.addView(textView("기본: " + card.effect.replace("\n", " / "), 11.5f, Palette.MUTED).apply {
+                    layoutParams = marginParams(top = 1)
+                })
+                for (ep in card.epiphanies) {
+                    box.addView(
+                        textView("번뜩임 ${ep.n}: " + ep.effect.replace("\n", " / "), 11.5f, Palette.MUTED).apply {
+                            layoutParams = marginParams(top = 1)
+                        }
+                    )
+                }
+            }
+            box.addView(
+                textView("※ 번뜩임 BEST 순위는 사이트에 없어. 인식할 때 3선택을 실제 효과 문구+내 파티 역할로 비교해줘.", 10.5f, Palette.MUTED).apply {
+                    layoutParams = marginParams(top = 4)
+                }
+            )
+        }
+        val guide = info.guide
+        if (guide != null && guide.gear.isNotEmpty()) {
+            box.addView(space(10))
+            box.addView(textView("추천 장비 (CZN 길잡이)", 12f, Palette.MUTED, true))
+            for (slot in listOf("무기", "방어구", "장신구")) {
+                val items = guide.gear[slot] ?: continue
+                if (items.isEmpty()) continue
+                box.addView(textView("· $slot: " + items.joinToString(", "), 11.5f, Palette.TEXT).apply {
+                    layoutParams = marginParams(top = 3)
+                })
+            }
+            val partners = Advisor.guidePartnersOf(name, d)
+            if (partners.isNotEmpty()) {
+                box.addView(space(8))
+                box.addView(textView("추천 파트너", 12f, Palette.MUTED, true))
+                box.addView(
+                    textView(
+                        partners.joinToString(", ") { p ->
+                            if (p.cls.isEmpty()) p.name else "${p.name}(${p.cls}" + (if (p.rarity > 0) ", ${p.rarity}성" else "") + ")"
+                        },
+                        11.5f, Palette.TEXT
+                    ).apply { layoutParams = marginParams(top = 3) }
+                )
+            }
         }
         box.addView(space(8))
         box.addView(textView("출처 ${info.source} · ${info.updated}", 10.5f, Palette.MUTED))

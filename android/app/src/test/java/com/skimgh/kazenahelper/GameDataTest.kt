@@ -62,7 +62,7 @@ class GameDataTest {
     fun bundledDataPassesValidation() {
         assertEquals(emptyList<String>(), DataValidator.validate(payload))
         assertEquals(1, data.schemaVersion)
-        assertEquals("2026-12-27", data.dataDate)
+        assertEquals("2026-12-29", data.dataDate)
     }
 
     @Test
@@ -162,10 +162,10 @@ class GameDataTest {
     @Test
     fun f1OrleaUniqueCards() {
         assertEquals(
-            listOf("성스러운 향로", "성장 촉진", "귀찮아", "성장하는 피조물"),
+            listOf("성스러운 향로", "성장 촉진", "귀찮아", "성장하는 피조물", "빛의 의지"),
             data.combatantCards["오를레아"]!!.cards
         )
-        for (old in listOf("공격해, 얘들아", "빛의 치유", "빛의 의지", "구원")) {
+        for (old in listOf("공격해, 얘들아", "빛의 치유", "구원")) {
             assertFalse(old in data.combatantCards["오를레아"]!!.cards)
         }
         val result = Matching.rankChoices("성스러운 향로 성장 촉진", data)
@@ -236,13 +236,13 @@ class GameDataTest {
     fun r4ActiveEightCombatants() {
         data class Expected(val cards: List<String>, val element: String, val rarity: String, val job: String)
         val expected = mapOf(
-            "레이" to Expected(listOf("어둠의 참격", "공명하는 어둠", "간식 시간", "암흑 응집"), "공허", "4★", "컨트롤러"),
-            "블레이즈벨" to Expected(listOf("흩날리는 불꽃", "화염의 손길", "프레이야의 축복", "공명하는 불꽃"), "정의", "5★", "컨트롤러"),
-            "베릴" to Expected(listOf("빈틈 발견", "충전탄", "숨겨온 초코바", "무제한 화력"), "정의", "4★", "레인저"),
-            "카시우스" to Expected(listOf("팝 아이드 파퍼", "데블 다이스", "카드 섞기", "다이스 트릭"), "본능", "4★", "컨트롤러"),
-            "트리사" to Expected(listOf("단검 꺼내기", "저주 부여", "그림자 장전", "급소 공격"), "공허", "4★", "사이오닉"),
-            "아니카" to Expected(listOf("이그니션 슬래시", "쇼크 건", "리로딩", "워밍 업"), "본능", "4★", "스트라이커"),
-            "아미르" to Expected(listOf("호버링 메탈", "메탈 피어스", "금속 추출", "풀 메탈 허리케인"), "질서", "4★", "뱅가드"),
+            "레이" to Expected(listOf("어둠의 참격", "공명하는 어둠", "간식 시간", "암흑 응집", "포식자의 칼날"), "공허", "4★", "컨트롤러"),
+            "블레이즈벨" to Expected(listOf("흩날리는 불꽃", "화염의 손길", "프레이야의 축복", "공명하는 불꽃", "불꽃의 잔영"), "정의", "5★", "컨트롤러"),
+            "베릴" to Expected(listOf("빈틈 발견", "충전탄", "숨겨온 초코바", "무제한 화력", "중화기 전문가"), "정의", "4★", "레인저"),
+            "카시우스" to Expected(listOf("팝 아이드 파퍼", "데블 다이스", "카드 섞기", "다이스 트릭", "조커"), "본능", "4★", "컨트롤러"),
+            "트리사" to Expected(listOf("단검 꺼내기", "저주 부여", "그림자 장전", "급소 공격", "저주 도려내기"), "공허", "4★", "사이오닉"),
+            "아니카" to Expected(listOf("이그니션 슬래시", "쇼크 건", "리로딩", "워밍 업", "램페이지 트리거"), "본능", "4★", "스트라이커"),
+            "아미르" to Expected(listOf("호버링 메탈", "메탈 피어스", "금속 추출", "풀 메탈 허리케인", "아이언 스킨"), "질서", "4★", "뱅가드"),
             "에테아" to Expected(listOf("채집 시간이야", "검수 프로토콜", "충전 타임", "오늘의 당번은"), "공허", "5★", "컨트롤러")
         )
         for ((name, e) in expected) {

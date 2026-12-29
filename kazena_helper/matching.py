@@ -399,12 +399,32 @@ def _effect_choice(segment, index, total=3):
     }
 
 
-def _rank_effect_choices(text):
+def score_effect_text(text):
+    """효과 문구 하나의 기본 점수와 이유. 근거 키워드가 없으면 None.
+
+    번뜩임 보정 문구·장비 효과의 기본 점수를 낼 때도 같은 규칙을 쓴다.
+    """
+    choice = _effect_choice(text, 0, 1)
+    if choice is None:
+        return None
+    return {"score": choice["score"], "reasons": list(choice["reasons"])}
+
+
+def _rank_effect_choices(text, party=()):
     segments = split_choice_segments(text)
     choices = []
     for i, segment in enumerate(segments):
         choice = _effect_choice(segment, i, len(segments))
         if choice is not None:
+            if party:
+                # v0.5.0: 내 파티 역할 보정(딜러=피해·치명·타수·비용·AP,
+                # 서포터=드로우·AP·힐·실드·사기·스트레스). 기본 점수보다 작게
+                # 더해 동점일 때 갈라지도록만 한다.
+                from . import roles
+                bonus, party_reasons = roles.party_role_bonus(segment, party)
+                if bonus:
+                    choice["score"] = round(choice["score"] + bonus, 1)
+                    choice["reasons"] = choice["reasons"] + party_reasons
             choices.append(choice)
     if not choices:
         return None
@@ -431,10 +451,11 @@ def _rank_effect_choices(text):
     }
 
 
-def rank_choices(text, owned=(), card_info=None, targets=()):
+def rank_choices(text, owned=(), card_info=None, targets=(), party=()):
     """인식 텍스트 속 선택지들을 비교해 순위를 매긴다.
 
     targets: 체크리스트에 담아 둔 전투원·카드 이름(있으면 이유에 표시만 한다).
+    party: 내 파티 전투원(효과 문구 비교에 역할 보정으로만 반영, v0.5.0).
     반환 dict:
       choices: 점수순 선택지 목록 (kind/name/score/reasons/known)
       pick: 1순위 선택지 또는 None (근거가 없으면 None = 미확인)
@@ -478,7 +499,7 @@ def rank_choices(text, owned=(), card_info=None, targets=()):
         # 이름 데이터가 없는 운명·장비·이벤트 선택지는 효과 문구로 비교한다.
         # 번뜩임처럼 같은 카드 이름만 있고 추천 근거가 없을 때도 마찬가지다.
         if len(split_choice_segments(text)) >= 2 or not choices:
-            effect_result = _rank_effect_choices(text)
+            effect_result = _rank_effect_choices(text, party=party)
             if effect_result is not None and effect_result["pick"] is not None:
                 return effect_result
             if not choices and effect_result is not None:

@@ -263,7 +263,7 @@ class AuditFixesTest {
         val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
         assertFalse(hasTextContaining(activity, "인터넷 없이"))
         assertTrue(hasTextContaining(activity, "캡처·인식 결과는 폰 밖으로 보내지 않아"))
-        assertTrue(hasTextContaining(activity, "v1.0.5"))
+        assertTrue(hasTextContaining(activity, "v1.1.0"))
     }
 
     @Test
@@ -279,7 +279,7 @@ class AuditFixesTest {
     @Test
     fun autoSyncTogglePersistsChoice() {
         val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
-        findByTag(activity, "tab_3")!!.performClick()
+        findByTag(activity, "tab_4")!!.performClick()
         val toggle = findByTag(activity, "btn_auto_sync_toggle") as TextView
         assertNotNull(toggle)
         assertTrue(toggle.text.toString().contains("켜짐"))

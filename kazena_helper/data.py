@@ -154,6 +154,17 @@ COMBOS = [_normalize_combo(combo) for combo in GAME_DATA["combos"]]
 GUIDE_TEAMS = [_normalize_combo(combo)
                for combo in GAME_DATA.get("guide_teams", [])]
 
+# CZN 길잡이(loadczn.pages.dev) 전투원별 추천 장비·파트너 (2026-12-29)
+GUIDE_EQUIPMENT = dict(GAME_DATA.get("guide_equipment", {}))
+GUIDE_PARTNERS = dict(GAME_DATA.get("guide_partners", {}))
+GUIDE_GEAR_ALIASES = dict(GAME_DATA.get("guide_gear_aliases", {}))
+GUIDE_PARTNER_ALIASES = dict(GAME_DATA.get("guide_partner_aliases", {}))
+# 미확인 구역 이벤트 보상 DB 75개 (10개 지역, 단계·선택지·보상 장비)
+GUIDE_EVENTS = list(GAME_DATA.get("guide_events", []))
+# 전투원별 고유 카드 + 번뜩임 1~5 실제 효과 문구 (41명)
+GUIDE_CARDS = dict(GAME_DATA.get("guide_cards", {}))
+GUIDE_SOURCE = dict(GAME_DATA.get("guide_source", {}))
+
 # 일반적인 인기 파티 프리셋 (체크리스트 즐겨찾기 채우기 예시)
 PARTY_PRESETS = [
     {"name": preset["name"], "members": list(preset["members"])}

@@ -13,8 +13,8 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import (__version__, capture, cards, data, imaging, logic, matching, ocr,
-               remote_data, schedule, storage, updater)
+from . import (__version__, advisor, capture, cards, data, imaging, logic,
+               matching, ocr, remote_data, schedule, storage, updater)
 
 FONT = ("맑은 고딕", 10)
 FONT_BOLD = ("맑은 고딕", 10, "bold")
@@ -85,6 +85,7 @@ class KazenaHelper(tk.Tk):
         self._build_reroll_tab(notebook)
         self._build_capture_tab(notebook)
         self._build_cards_tab(notebook)
+        self._build_search_tab(notebook)
         self._build_checklist_tab(notebook)
         self._build_schedule_tab(notebook)
         self._build_mini_bar()
@@ -173,6 +174,9 @@ class KazenaHelper(tk.Tk):
             if (hasattr(self, "schedule_tab")
                     and self.notebook.index("current") == self.notebook.index(self.schedule_tab)):
                 self._refresh_schedule_text()
+            if (hasattr(self, "search_tab")
+                    and self.notebook.index("current") == self.notebook.index(self.search_tab)):
+                self._refresh_search_party()
         except Exception:
             pass
 
@@ -711,30 +715,25 @@ class KazenaHelper(tk.Tk):
         self._show_ranking(text, ocr_text=None)
 
     def _show_ranking(self, text, ocr_text):
-        result = matching.rank_choices(
-            text, owned=self.owned, card_info=cards.CARD_INFO,
-            targets=self._check_targets())
+        # v0.5.0: 이벤트·번뜩임·장비를 먼저 판정하고, 없으면 기존 선택지 순위로 돌아간다.
+        party = advisor.party_of(self.checklist)
+        result = advisor.advise(
+            text, party=party, owned=self.owned,
+            card_info=cards.CARD_INFO, targets=self._check_targets())
         self._last_result = result
-        pick = result["pick"]
-        if pick:
-            self.pick_label.configure(
-                text=f"1순위: {pick['name']} ({pick['kind']})", foreground="#1a7f37"
-            )
+        ok = result.get("primary") != "none" and (
+            result.get("primary") != "rank" or bool(result.get("rank", {}).get("pick")))
+        if ok:
+            self.pick_label.configure(text=result["headline"], foreground="#1a7f37")
         else:
-            self.pick_label.configure(text="1순위 판정 불가 (미확인)", foreground="#cf222e")
+            self.pick_label.configure(
+                text=result.get("headline") or "1순위 판정 불가 (미확인)",
+                foreground="#cf222e")
         self._update_mini_labels(result)
-        lines = [result["note"], ""]
-        if result["choices"]:
-            lines.append("[선택지 순위]")
-            for i, choice in enumerate(result["choices"], 1):
-                mark = "★" if pick and choice is pick else f"{i}."
-                lines.append(
-                    f"{mark} {choice['name']} ({choice['kind']}, 점수 {choice['score']})"
-                )
-                for reason in choice["reasons"]:
-                    lines.append(f"   - {reason}")
-            lines.append("")
+        lines = [result.get("summary", ""), ""]
+        lines.extend(result.get("lines", []))
         if ocr_text is not None:
+            lines.append("")
             lines.append("[인식 원문]")
             lines.append(ocr_text if ocr_text else "(아무 글자도 못 읽었어)")
             lines.append("")
@@ -816,8 +815,102 @@ class KazenaHelper(tk.Tk):
         lines.append("")
         lines.append("[세이브 데이터 추천]")
         lines.append(info.get("save_data") or "미확인 (원본 본문에 추천 섹션 없음)")
+        # v0.5.0: CZN 길잡이의 고유 카드·번뜩임 1~5 실제 효과와 추천 장비·파트너
+        guide_cards = (data.GUIDE_CARDS.get(name) or {}).get("cards") or []
+        if guide_cards:
+            lines += ["", "[고유 카드 · 번뜩임 1~5] CZN 길잡이 (loadczn.pages.dev, 2026-12-29)"]
+            for card in guide_cards:
+                head = f"· {card.get('name', '')} ({card.get('cost', '')}코스트 {card.get('type', '')}"
+                if card.get("tags"):
+                    head += ", " + " / ".join(card["tags"])
+                head += ")"
+                if card.get("start"):
+                    head += " [시작 카드]"
+                if card.get("mythic"):
+                    head += " [신화 전용]"
+                if card.get("gen"):
+                    head += " [생성 카드]"
+                lines.append(head)
+                lines.append("   기본: " + str(card.get("effect", "")).replace("\n", " / "))
+                for ep in card.get("epiphanies") or []:
+                    lines.append(
+                        f"   번뜩임 {ep.get('n')}: " + str(ep.get("effect", "")).replace("\n", " / "))
+            lines.append("※ 번뜩임 BEST 순위는 사이트에 없어 지어내지 않아. 인식 탭에서 3선택을 실제 효과 문구+내 파티 역할로 비교해줘.")
+        guide = info.get("guide") if isinstance(info.get("guide"), dict) else {}
+        if guide:
+            gear = guide.get("gear") or {}
+            if gear:
+                lines += ["", "[추천 장비] CZN 길잡이"]
+                for slot in ("무기", "방어구", "장신구"):
+                    if gear.get(slot):
+                        lines.append(f"· {slot}: " + ", ".join(gear[slot]))
+            partners = advisor.guide_partners_of(name)
+            if partners:
+                shown = []
+                for p in partners:
+                    if p.get("cls"):
+                        shown.append(f"{p['name']}({p['cls']}" + (f", {p['rarity']}성" if p.get("rarity") else "") + ")")
+                    else:
+                        shown.append(p["name"])
+                lines += ["", "[추천 파트너] " + ", ".join(shown)]
         lines += ["", f"출처: {info['source']} (Updated {info['updated']})"]
         self._fill_text(self.card_detail, lines)
+
+    # ---------- 빠른 검색 (이벤트 · 장비 · 번뜩임) ----------
+    def _build_search_tab(self, notebook):
+        frame = ttk.Frame(notebook)
+        notebook.add(frame, text="빠른 검색")
+        self.search_tab = frame
+        ttk.Label(
+            frame,
+            text="이벤트 · 장비 · 번뜩임 이름을 1초 만에 찾아. 이름·효과 문구 일부만 적어도 돼. "
+                 "내 파티(체크 탭 즐겨찾기 3명) 기준으로 누구에게 추천인지도 같이 알려줘.",
+            font=FONT, wraplength=520,
+        ).pack(anchor="w", padx=8, pady=(6, 2))
+        self.search_party_label = ttk.Label(frame, text="", font=FONT_BOLD)
+        self.search_party_label.pack(anchor="w", padx=8, pady=(0, 4))
+        row = ttk.Frame(frame)
+        row.pack(fill="x", padx=8, pady=4)
+        self.search_var = tk.StringVar()
+        entry = ttk.Entry(row, textvariable=self.search_var)
+        entry.pack(side="left", fill="x", expand=True)
+        entry.bind("<Return>", lambda _e: self._run_search())
+        ttk.Button(row, text="검색", command=self._run_search).pack(side="left", padx=4)
+        ttk.Button(row, text="이벤트 목록", command=self._show_event_overview).pack(side="left", padx=2)
+        ttk.Label(
+            frame,
+            text="예: 숲이 묻는다 · 심록의 밤 · 화룡의 보석 · 치유 · 번뜩임 3 · 도둑들",
+            font=("맑은 고딕", 8), foreground="#666666",
+        ).pack(anchor="w", padx=8)
+        self.search_result = tk.Text(frame, font=FONT, wrap="word", padx=8, pady=8)
+        self.search_result.pack(fill="both", expand=True, padx=8, pady=(4, 8))
+        self._refresh_search_party()
+        self._show_event_overview(initial=True)
+
+    def _refresh_search_party(self):
+        if not hasattr(self, "search_party_label"):
+            return
+        party = advisor.party_of(self.checklist)
+        if party:
+            text = "내 파티: " + " · ".join(party) + " (체크 탭에서 바꿀 수 있어)"
+        else:
+            text = "내 파티 없음 — 체크 탭에서 즐겨찾기 전투원 3명을 골라줘"
+        self.search_party_label.configure(text=text)
+
+    def _run_search(self):
+        query = self.search_var.get().strip()
+        if not query:
+            self._show_event_overview()
+            return
+        party = advisor.party_of(self.checklist)
+        result = advisor.search_all(query, party=party)
+        self._fill_text(self.search_result, result["lines"])
+
+    def _show_event_overview(self, initial=False):
+        lines = advisor.events_overview()
+        if initial:
+            lines += ["", "위 검색 칸에 이벤트·장비·번뜩임 이름을 적고 Enter를 눌러줘."]
+        self._fill_text(self.search_result, lines)
 
     # ---------- 체크리스트 / 즐겨찾기 ----------
     def _build_checklist_tab(self, notebook):
@@ -902,6 +995,8 @@ class KazenaHelper(tk.Tk):
             set(data.ALL_COMBATANTS), set(cards.CARD_INFO),
         )
         self.save_settings()
+        if hasattr(self, "search_party_label"):
+            self._refresh_search_party()
 
     def _apply_party_preset(self, members):
         wanted = set(members)
@@ -942,6 +1037,15 @@ class KazenaHelper(tk.Tk):
 
     def _update_mini_labels(self, result):
         if not hasattr(self, "mini_pick"):
+            return
+        if isinstance(result, dict) and "headline" in result:
+            ok = result.get("primary") != "none" and (
+                result.get("primary") != "rank"
+                or bool(result.get("rank", {}).get("pick")))
+            self.mini_pick.configure(
+                text=result.get("headline") or "1순위 판정 불가 (미확인)",
+                foreground="#1a7f37" if ok else "#cf222e")
+            self.mini_reason.configure(text=result.get("summary") or "")
             return
         pick = result.get("pick") if isinstance(result, dict) else None
         if pick:

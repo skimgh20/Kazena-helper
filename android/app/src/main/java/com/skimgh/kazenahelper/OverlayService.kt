@@ -565,12 +565,14 @@ class OverlayService : Service() {
                     val checklist = ChecklistStore(applicationContext)
                         .load(data.allCombatants.toSet(), data.cardInfo.keys.toSet())
                     val targets = (checklist.favorites + checklist.targets).toSet()
+                    val party = Advisor.partyOf(checklist.favorites, data)
                     val outcome = Analyzer.analyze(
                         bitmap.width, bitmap.height,
                         { region -> MlKitOcr.cropAndRecognize(bitmap, region) },
                         data = data,
                         owned = emptySet(),
-                        targets = targets
+                        targets = targets,
+                        party = party
                     )
                     bitmap.recycle()
                     mainHandler.post {
@@ -628,34 +630,54 @@ class OverlayService : Service() {
         removeResult()
         removeGuide()
         val result = outcome.result
-        val pick = result.pick
+        val advice = outcome.advice
+        val primary = advice?.primary ?: "rank"
+        val hasPick = if (advice != null) {
+            primary != "none" && (primary != "rank" || result.pick != null)
+        } else result.pick != null
+        val kindBadge = when (primary) {
+            "epiphany" -> "번뜩임"
+            "event" -> "이벤트"
+            "gear" -> "장비"
+            else -> result.pick?.kind
+        }
+        val headline = when {
+            advice != null -> advice.headline
+            result.pick != null -> "1순위: ${result.pick!!.name}"
+            else -> "1순위를 정할 수 없어"
+        }
+        val summary = when {
+            advice != null -> advice.summary
+            result.pick != null -> Matching.oneLineReason(result.pick!!)
+            else -> result.note
+        }
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackground(
                 roundedBg(
                     Palette.OVERLAY_CARD, 18f, 1.2f,
-                    if (pick != null) Palette.TEAL else Palette.GOLD
+                    if (hasPick) Palette.TEAL else Palette.GOLD
                 )
             )
             setPadding(dp(16), dp(12), dp(16), dp(14))
         }
 
-        // 헤더: [1순위 추천] [전투원]            [닫기]
+        // 헤더: [1순위 추천] [번뜩임]            [공략][닫기]
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         header.addView(
             badgeView(
-                if (pick != null) "1순위 추천" else "판정 보류",
-                if (pick != null) Palette.BG else Palette.GOLD,
-                if (pick != null) Palette.TEAL else Palette.GOLD_DIM
+                if (hasPick) "1순위 추천" else "판정 보류",
+                if (hasPick) Palette.BG else Palette.GOLD,
+                if (hasPick) Palette.TEAL else Palette.GOLD_DIM
             )
         )
-        if (pick != null) {
+        if (kindBadge != null) {
             header.addView(hspace(6))
-            header.addView(badgeView(pick.kind, Palette.TEXT, Palette.SURFACE2))
+            header.addView(badgeView(kindBadge, Palette.TEXT, Palette.SURFACE2))
         }
         header.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
         val guideBtn = textView("공략", 12f, Palette.TEAL, true).apply {
@@ -677,62 +699,37 @@ class OverlayService : Service() {
         header.addView(closeBtn)
         container.addView(header)
 
-        if (pick != null) {
-            container.addView(space(8))
-            container.addView(textView(pick.name, 22f, Palette.TEXT, true))
+        container.addView(space(8))
+        container.addView(textView(headline, 19f, if (hasPick) Palette.TEXT else Palette.GOLD, true))
+        if (summary.isNotEmpty()) {
             container.addView(space(4))
-            container.addView(textView(Matching.oneLineReason(pick), 13f, Palette.TEAL))
-            val others = result.choices.filter { it.name != pick.name || it.kind != pick.kind }.take(3)
-            if (others.isNotEmpty()) {
-                container.addView(space(8))
-                for ((i, c) in others.withIndex()) {
-                    val row = LinearLayout(this).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        layoutParams = marginParams(top = 5)
-                    }
-                    row.addView(textView("${i + 2}", 12f, Palette.MUTED, true))
-                    row.addView(hspace(8))
-                    row.addView(textView(c.name, 14f, Palette.TEXT))
-                    row.addView(hspace(6))
-                    row.addView(badgeView(c.kind, Palette.MUTED, Palette.SURFACE2, 10f))
-                    row.addView(hspace(6))
-                    row.addView(
-                        textView(Matching.oneLineReason(c), 11f, Palette.MUTED).apply {
-                            maxLines = 1
-                            ellipsize = TextUtils.TruncateAt.END
-                        },
-                        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            container.addView(textView(summary, 13f, if (hasPick) Palette.TEAL else Palette.TEXT))
+        }
+
+        when (primary) {
+            "epiphany" -> advice?.epiphany?.let { addEpiphanyDetails(container, it) }
+            "event" -> advice?.event?.let { addEventDetails(container, it) }
+            "gear" -> advice?.gear?.let { addGearDetails(container, it) }
+            "rank" -> addRankDetails(container, result)
+            else -> {
+                if (result.choices.isNotEmpty()) {
+                    container.addView(space(6))
+                    container.addView(
+                        textView(
+                            result.choices.take(3).joinToString(" · ") { "${it.name}(${it.kind})" },
+                            12f, Palette.MUTED
+                        )
                     )
-                    container.addView(row)
+                } else {
+                    val preview = outcome.text.replace("\n", " ").trim().take(80)
+                    container.addView(space(6))
+                    container.addView(
+                        textView(
+                            "인식 원문: " + if (preview.isEmpty()) "(아무 글자도 못 읽었어)" else preview,
+                            11f, Palette.MUTED
+                        )
+                    )
                 }
-            }
-            if (result.note.isNotEmpty() && result.note != DEFAULT_NOTE) {
-                container.addView(textView(result.note, 11f, Palette.MUTED).apply { layoutParams = marginParams(top = 8) })
-            }
-        } else {
-            container.addView(space(8))
-            container.addView(textView("1순위를 정할 수 없어", 18f, Palette.GOLD, true))
-            container.addView(space(4))
-            container.addView(textView(result.note, 13f, Palette.TEXT))
-            val listed = result.choices.take(3)
-            if (listed.isNotEmpty()) {
-                container.addView(space(6))
-                container.addView(
-                    textView(
-                        listed.joinToString(" · ") { "${it.name}(${it.kind})" },
-                        12f, Palette.MUTED
-                    )
-                )
-            } else {
-                val preview = outcome.text.replace("\n", " ").trim().take(80)
-                container.addView(space(6))
-                container.addView(
-                    textView(
-                        "인식 원문: " + if (preview.isEmpty()) "(아무 글자도 못 읽었어)" else preview,
-                        11f, Palette.MUTED
-                    )
-                )
             }
         }
         container.setOnClickListener { removeResult() }
@@ -762,6 +759,137 @@ class OverlayService : Service() {
         val dismiss = Runnable { removeResult() }
         dismissBadge = dismiss
         mainHandler.postDelayed(dismiss, BADGE_AUTO_DISMISS_MS)
+    }
+
+    /** 번뜩임 3선택: 각 칸의 보정 결과·이유·점수 (상위 3개). */
+    private fun addEpiphanyDetails(container: LinearLayout, advice: Advisor.EpiphanyAdvice) {
+        container.addView(space(8))
+        for ((i, c) in advice.ranked.take(3).withIndex()) {
+            val mark = if (advice.pick === c) "★ " else "${i + 1}. "
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = marginParams(top = 5)
+            }
+            val nameColor = if (advice.pick === c) Palette.TEAL else Palette.TEXT
+            row.addView(textView("$mark${c.name}", 14f, nameColor, advice.pick === c))
+            row.addView(hspace(6))
+            row.addView(badgeView("${Math.round(c.score)}점", Palette.MUTED, Palette.SURFACE2, 10f))
+            container.addView(row)
+            val reason = c.reasons.firstOrNull { !it.startsWith("OCR 문구를") } ?: c.reasons.firstOrNull()
+            if (reason != null) {
+                container.addView(textView("   $reason", 11f, Palette.MUTED).apply {
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+            }
+            if (c.corrected && c.correctedEffect.isNotEmpty()) {
+                container.addView(textView("   보정: " + c.correctedEffect.replace("\n", " / "), 11f, Palette.TEXT).apply {
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = marginParams(top = 2)
+                })
+            }
+        }
+    }
+
+    /** 이벤트: 단계별 선택지 → 보상 장비 → 내 파티 추천 연결. */
+    private fun addEventDetails(container: LinearLayout, advice: Advisor.EventAdvice) {
+        container.addView(space(8))
+        for (st in advice.stages.take(2)) {
+            container.addView(textView("· ${st.label}", 12f, Palette.GOLD, true).apply {
+                layoutParams = marginParams(top = 4)
+            })
+            for (opt in st.options.take(3)) {
+                val mark = if (st.pick === opt) "★ " else "· "
+                val color = if (st.pick === opt) Palette.TEAL else Palette.TEXT
+                container.addView(
+                    textView(
+                        "$mark${opt.shortChoice} → ${opt.item} (${opt.rarity}) → ${opt.partyNote}",
+                        13f, color, st.pick === opt
+                    ).apply { layoutParams = marginParams(top = 3) }
+                )
+            }
+        }
+        if (advice.stages.size > 2) {
+            container.addView(textView("…나머지 단계는 앱 검색 탭에서 '${advice.name}' 검색", 11f, Palette.MUTED).apply {
+                layoutParams = marginParams(top = 4)
+            })
+        }
+    }
+
+    /** 장비: 내 파티 3명 각각의 추천 여부와 이유. */
+    private fun addGearDetails(container: LinearLayout, advice: Advisor.GearAdvice) {
+        if (advice.ranking.isEmpty()) {
+            container.addView(space(6))
+            container.addView(textView(advice.summary, 12f, Palette.MUTED))
+            return
+        }
+        container.addView(space(8))
+        for (r in advice.ranking) {
+            val isPick = advice.pick?.name == r.name
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = marginParams(top = 5)
+            }
+            row.addView(textView((if (isPick) "★ " else "· ") + r.name, 14f, if (isPick) Palette.TEAL else Palette.TEXT, isPick))
+            row.addView(hspace(6))
+            row.addView(badgeView(r.roleLabel, Palette.MUTED, Palette.SURFACE2, 10f))
+            if (r.guideRecommended) {
+                row.addView(hspace(4))
+                row.addView(badgeView("추천 장비", Palette.BG, Palette.TEAL, 10f))
+            }
+            container.addView(row)
+            val reason = r.reasons.firstOrNull() ?: ""
+            if (reason.isNotEmpty()) {
+                container.addView(textView("   $reason", 11f, Palette.MUTED).apply {
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+            }
+        }
+        val gear = advice.gear
+        if (gear != null) {
+            container.addView(textView("효과: " + gear.effect.replace("\n", " / "), 11f, Palette.MUTED).apply {
+                layoutParams = marginParams(top = 4)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            })
+        }
+    }
+
+    /** 기존 선택지 순위(전투원·카드·효과 비교). */
+    private fun addRankDetails(container: LinearLayout, result: Matching.RankResult) {
+        val pick = result.pick ?: return
+        val others = result.choices.filter { it.name != pick.name || it.kind != pick.kind }.take(3)
+        if (others.isNotEmpty()) {
+            container.addView(space(8))
+            for ((i, c) in others.withIndex()) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = marginParams(top = 5)
+                }
+                row.addView(textView("${i + 2}", 12f, Palette.MUTED, true))
+                row.addView(hspace(8))
+                row.addView(textView(c.name, 14f, Palette.TEXT))
+                row.addView(hspace(6))
+                row.addView(badgeView(c.kind, Palette.MUTED, Palette.SURFACE2, 10f))
+                row.addView(hspace(6))
+                row.addView(
+                    textView(Matching.oneLineReason(c), 11f, Palette.MUTED).apply {
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    },
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                )
+                container.addView(row)
+            }
+        }
+        if (result.note.isNotEmpty() && result.note != DEFAULT_NOTE) {
+            container.addView(textView(result.note, 11f, Palette.MUTED).apply { layoutParams = marginParams(top = 8) })
+        }
     }
 
     private fun statusBarHeight(): Int {

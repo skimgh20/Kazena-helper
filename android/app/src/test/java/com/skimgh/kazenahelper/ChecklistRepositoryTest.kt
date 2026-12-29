@@ -213,7 +213,7 @@ class ChecklistRepositoryTest {
     @Test
     fun newerVerifiedCacheIsUsedByLoader() {
         val payload = JSONObject(String(dataBytes, Charsets.UTF_8))
-        payload.put("data_date", "2026-12-28")
+        payload.put("data_date", "2026-12-30")
         val errors = DataValidator.validate(payload)
         assertEquals(emptyList<String>(), errors)
         val body = payload.toString().toByteArray(Charsets.UTF_8)
@@ -221,7 +221,7 @@ class ChecklistRepositoryTest {
         assertEquals("updated", result.status)
         val loaded = repository.load()
         assertTrue(loaded.fromCache)
-        assertEquals("2026-12-28", loaded.data.dataDate)
+        assertEquals("2026-12-30", loaded.data.dataDate)
     }
 
     @Test

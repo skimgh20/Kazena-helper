@@ -104,18 +104,18 @@ class TabBarLayoutTest {
             val decor = activity.window.decorView
             val edge = dp(activity, 8)
 
-            for (active in 0..3) {
+            for (active in 0..4) {
                 // 탭을 하나씩 눌러 활성 표시선이 그 탭 안에서만 움직이는지 확인
                 find(activity, "tab_$active")!!.performClick()
                 layoutAt(activity, widthDp)
 
-                val tabs = (0..3).map { find(activity, "tab_$it") ?: error("tab_$it 없음") }
-                val dots = (0..3).map { find(activity, "tab_indicator_$it") ?: error("tab_indicator_$it 없음") }
-                val labels = (0..3).map { find(activity, "tab_label_$it") as? TextView ?: error("tab_label_$it 없음") }
+                val tabs = (0..4).map { find(activity, "tab_$it") ?: error("tab_$it 없음") }
+                val dots = (0..4).map { find(activity, "tab_indicator_$it") ?: error("tab_indicator_$it 없음") }
+                val labels = (0..4).map { find(activity, "tab_label_$it") as? TextView ?: error("tab_label_$it 없음") }
                 val ctx = "@${widthDp}dp tab$active"
 
                 // 0) 모든 탭 요소가 0폭·0높이 아님 + 터치 영역 48dp 이상
-                for (i in 0..3) {
+                for (i in 0..4) {
                     assertTrue("$ctx 탭$i 폭 0", tabs[i].width > 0)
                     assertTrue("$ctx 탭$i 높이 ${tabs[i].height}px < 48dp", tabs[i].height >= dp(activity, 48) - 1)
                     assertTrue("$ctx 탭$i 폭 < 48dp", tabs[i].width >= dp(activity, 48))
@@ -124,16 +124,16 @@ class TabBarLayoutTest {
                     assertTrue("$ctx 탭$i 클릭 불가", tabs[i].isClickable)
                 }
 
-                // 1) 4칸 폭 완전 동일
+                // 1) 5칸 폭 완전 동일
                 val widths = tabs.map { it.width }
                 assertTrue("$ctx 탭 폭 불균일: $widths", widths.max() - widths.min() <= 1)
 
                 // 2) 화면 가장자리 여백 >= 8dp, 칸 사이 겹침 없음
                 val firstLeft = leftIn(decor, tabs[0])
-                val lastRight = leftIn(decor, tabs[3]) + tabs[3].width
+                val lastRight = leftIn(decor, tabs[4]) + tabs[4].width
                 assertTrue("$ctx 왼쪽 여백 ${firstLeft}px < 8dp", firstLeft >= edge - 1)
                 assertTrue("$ctx 오른쪽 여백 ${screenW - lastRight}px < 8dp", screenW - lastRight >= edge - 1)
-                for (i in 0..2) {
+                for (i in 0..3) {
                     val tabRight = leftIn(decor, tabs[i]) + tabs[i].width
                     val nextLeft = leftIn(decor, tabs[i + 1])
                     assertTrue("$ctx 탭$i/$i+1 겹침", tabRight <= nextLeft)
@@ -141,7 +141,7 @@ class TabBarLayoutTest {
                 }
 
                 // 3) 표시선·라벨이 같은 탭 칸 가운데에 정확히 정렬(±1px)
-                for (i in 0..3) {
+                for (i in 0..4) {
                     val tabL = leftIn(decor, tabs[i])
                     val tabR = tabL + tabs[i].width
                     val tabCenter = tabL + tabs[i].width / 2f
@@ -184,16 +184,16 @@ class TabBarLayoutTest {
                 }
 
                 // 4) 라벨끼리 겹치지 않음
-                for (i in 0..2) {
+                for (i in 0..3) {
                     val r = leftIn(decor, labels[i]) + labels[i].width
                     val lNext = leftIn(decor, labels[i + 1])
                     assertTrue("$ctx 라벨$i/$i+1 겹침", r <= lNext)
                 }
 
                 // 5) 활성 탭에만 민트 표시선 + 밝은 굵은 글씨, 나머지는 어두운 글씨
-                val activeIndices = (0..3).filter { colorOf(dots[it]) == Palette.TEAL }
+                val activeIndices = (0..4).filter { colorOf(dots[it]) == Palette.TEAL }
                 assertEquals("$ctx 활성 표시선이 하나가 아님: $activeIndices", listOf(active), activeIndices)
-                for (i in 0..3) {
+                for (i in 0..4) {
                     val selected = i == active
                     if (selected) {
                         assertEquals("$ctx 탭$i 라벨 색", Palette.TEXT, labels[i].currentTextColor)
@@ -212,10 +212,10 @@ class TabBarLayoutTest {
     fun tabLabelsAreShortKoreanTitlesAndVersionBadgeReadsBuildVersion() {
         val activity = launch()
         layoutAt(activity, 360)
-        val titles = (0..3).map { (find(activity, "tab_label_$it") as TextView).text.toString() }
-        assertEquals(listOf("홈·오버레이", "캐릭·카드", "체크", "일정·쿠폰"), titles)
+        val titles = (0..4).map { (find(activity, "tab_label_$it") as TextView).text.toString() }
+        assertEquals(listOf("홈·오버레이", "검색", "캐릭·카드", "체크", "일정·쿠폰"), titles)
         val texts = allViews(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }
-        assertTrue("헤더 버전 배지가 v1.0.5이 아님", texts.contains("v1.0.5"))
+        assertTrue("헤더 버전 배지가 v1.1.0이 아님", texts.contains("v1.1.0"))
     }
 
     @Test
@@ -288,7 +288,7 @@ class TabBarLayoutTest {
         }
 
         // 체크 탭 카드 3개
-        find(activity, "tab_2")!!.performClick()
+        find(activity, "tab_3")!!.performClick()
         layoutAt(activity, 360)
         for (tag in cardTags.drop(3)) {
             val card = find(activity, tag)
@@ -307,8 +307,8 @@ class TabBarLayoutTest {
             }
         }
 
-        // 네 탭 전체 문구에 유니코드 이모지 없음
-        for (tab in 0..3) {
+        // 다섯 탭 전체 문구에 유니코드 이모지 없음
+        for (tab in 0..4) {
             find(activity, "tab_$tab")!!.performClick()
             layoutAt(activity, 360)
             for (tv in allViews(decor).filterIsInstance<TextView>()) {

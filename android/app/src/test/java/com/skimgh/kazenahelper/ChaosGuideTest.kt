@@ -154,7 +154,7 @@ class ChaosGuideTest {
         val lucas = ChaosGuide.forMember("루카스", data)
         assertEquals("딜러", lucas.role)
         assertEquals("기본 방어·실드 카드 제거 우선", lucas.remove)
-        assertEquals("고유 공격 카드·복제 추천 우선", lucas.pick)
+        assertEquals("고유 카드 먼저 — 대용량 탄창·S.S.S", lucas.pick)
         assertEquals("role", lucas.source)
 
         val supporter = ChaosGuide.forMember("니아", data)
