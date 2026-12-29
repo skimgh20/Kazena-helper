@@ -263,7 +263,7 @@ class AuditFixesTest {
         val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
         assertFalse(hasTextContaining(activity, "인터넷 없이"))
         assertTrue(hasTextContaining(activity, "캡처·인식 결과는 폰 밖으로 보내지 않아"))
-        assertTrue(hasTextContaining(activity, "v1.0.4"))
+        assertTrue(hasTextContaining(activity, "v1.0.5"))
     }
 
     @Test

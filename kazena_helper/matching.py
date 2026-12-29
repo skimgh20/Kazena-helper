@@ -200,17 +200,44 @@ _EFFECT_RULES = [
     (r"(운명|카드|갈래)\s*\d+\s*(개|장|갈래)?\s*중\s*1\s*(개|장|갈래)?\s*(선택|획득)?", 30, "여러 개 중 1개 고르는 선택권"),
     (r"희귀\s*운명", 25, "희귀 운명 획득"),
     (r"전설\s*(장비|카드|운명)", 25, "전설 등급 보상"),
-    (r"희귀\s*[~\-–]\s*전설[^.\n]{0,10}장비|장비\s*(획득|얻)", 30, "장비 획득"),
-    (r"카드\s*\d*\s*장\s*제거|선택\s*카드\s*제거", 18, "카드 제거 (덱 압축)"),
+    (r"희귀\s*[~\-–]\s*전설[^.\n]{0,10}장비|장비\s*(획득|얻)|장비\s*\[", 30, "장비 획득"),
+    (r"신\s*번뜩임", 65, "신 번뜩임 부여 (희귀)"),
+    (r"세이크리드\s*번뜩임", 55, "세이크리드 번뜩임 부여 (희귀)"),
+    (r"(?<!신\s)(?<!세이크리드\s)번뜩임\s*(부여|획득)?", 25, "번뜩임 부여"),
     (r"스트레스\s*\d*\s*감소", 8, "스트레스 감소"),
     (r"열정\s*약점|약점\s*\d+", 6, "약점 부여"),
-    (r"잔불", 5, "잔불 부여"),
-    (r"주사위|확률|성공\s*시|실패\s*시", -40, "확률·조건부라 실패하면 날아감"),
+    (r"잔불", 4, "잔불 부여"),
+    (r"강인도\s*피해", 3, "강인도 피해"),
+    (r"취약\s*\d+", 6, "취약 부여"),
+    (r"약화\s*\d+", 6, "약화 부여"),
+    (r"회피\s*\d+", 6, "회피 이득"),
+    (r"불굴\s*\d+", 10, "불굴 이득"),
+    (r"개전", 30, "개전 (전투 시작부터 발동)"),
+    (r"유일", 12, "유일 카드"),
+    (r"소멸\s*2", 15, "소멸 2 (두 번 사용 가능)"),
+    (r"소멸(?!\s*2)", -25, "소멸 (한 번 쓰고 사라짐)"),
+    # 무작위 보상 자체(장비·운명 선택)는 페널티가 아니다. 버프가
+    # 무작위 카드에 붙어 원하는 카드에 안 갈 때만 깎는다.
+    (r"무작위[^.\n]{0,14}카드[^.\n]{0,24}(피해|증가|강화)", -20,
+     "무작위 카드에 붙어 원하는 곳에 안 감"),
+    (r"저주\s*카드[^.\n]{0,12}(획득|추가|강제)|저주\s*카드\s*\d*\s*장", -40, "저주 카드 강제 획득"),
+    (r"카드\s*\d*\s*장\s*복제|선택\s*카드\s*복제", 10, "카드 복제 (덱이 불어남)"),
+    (r"선택\s*카드\s*제거|카드\s*제거", 16, "카드 제거 (덱 압축)"),
+    (r"생성", 8, "카드 생성 효과"),
     (r"드로우|카드[를을]?\s*\d*\s*장\s*(뽑|드로우)", 20, "드로우 효과"),
     (r"(AP|행동력)[이가은는]?\s*\d*\s*(획득|회복|증가|얻)", 25, "행동력(AP) 이득"),
     (r"에고\s*포인트", 15, "에고 포인트 이득"),
-    (r"사기\s*\d+", 8, "사기 이득"),
     (r"이벤트\s*\[?.*\]?\s*발생", 5, "이벤트 발생 (결과 미확인)"),
+]
+
+# 숫자 크기가 곧 가치인 효과는 수치에 비례해 점수를 준다.
+# (정규식, 1당 점수, 상한, 이유 틀) — '감소'가 뒤따르면 이득이 아니다.
+_NUMERIC_RULES = [
+    (r"사기\s*(\d+)(?!\s*감소)", 13, 4, "사기 {} 이득"),
+    (r"결의\s*(\d+)(?!\s*감소)", 9, 4, "결의 {} 이득"),
+    (r"카드\s*(\d+)\s*장\s*제거", 16, 3, "카드 {}장 제거 (덱 압축)"),
+    (r"피해\s*감소\s*(\d+)", 4, 4, "피해 감소 {}"),
+    (r"스트레스\s*(\d+)\s*증가", -6, 10, "스트레스 {} 증가"),
 ]
 
 
@@ -304,10 +331,31 @@ def _effect_choice(segment, index, total=3):
             score += points
             reasons.append(reason)
             matched = True
-    # % 수치: 피해·치유·실드 증가는 수치에 비례하되 상한을 둔다.
+    for pattern, per_point, cap, reason in _NUMERIC_RULES:
+        m = re.search(pattern, text)
+        if m:
+            value = min(int(m.group(1)), cap)
+            score += per_point * value
+            reasons.append(reason.format(m.group(1)))
+            matched = True
+    # 확률: 추가 생성이 붙으면 이득이고, 주사위·성공/실패 조건은 실패하면 날아간다.
+    if re.search(r"확률[^.\n]{0,16}(추가|생성)", text):
+        score += 25
+        reasons.append("확률 추가 생성")
+        matched = True
+    elif re.search(r"주사위|성공\s*시|실패\s*시", text):
+        score -= 40
+        reasons.append("주사위·조건부라 실패하면 날아감")
+        matched = True
+    elif "확률" in text:
+        score -= 15
+        reasons.append("확률에 맡기는 효과")
+        matched = True
+    # % 수치: 피해·치유·실드 증가는 수치에 비례한다. 60%를 넘으면
+    # 기울기를 낮추되, 212%와 159%처럼 큰 수치끼리도 차이가 나게 한다.
     for m in re.finditer(r"(피해|치유|실드|보호막|회복)[^%\n]{0,20}?(\d+)\s*%", text):
         value = int(m.group(2))
-        score += min(value, 60) * 0.6
+        score += min(value, 60) * 0.6 + max(0, min(value, 300) - 60) * 0.15
         reasons.append(f"{m.group(1)} {value}% 효과")
         matched = True
     # % 없이 피해 수치만 있는 공격 카드(예: 피해 266%).
@@ -323,13 +371,16 @@ def _effect_choice(segment, index, total=3):
     if m:
         value = int(m.group(1) or m.group(2))
         conditional = "모을" in text or "모으면" in text
-        score += min(value / 25, 8) * (0.3 if conditional else 1)
-        reasons.append(f"크레딧 {value} {'조건부 ' if conditional else ''}획득")
+        spent = bool(re.search(r"크레딧\s*\d+\s*(감소|소모|지불)", text))
+        gain = min(value / 25, 8) * (0.3 if conditional else 1)
+        score += -gain if spent else gain
+        reasons.append(
+            f"크레딧 {value} {'지불' if spent else '조건부 획득' if conditional else '획득'}")
         matched = True
     # 카드 비용 표기(첫 줄 숫자): 0코스트는 가볍게 +, 높은 코스트는 가볍게 -.
     first = text.strip().splitlines()[0].strip() if text.strip() else ""
     if re.fullmatch(r"0", first):
-        score += 12
+        score += 18
         reasons.append("0코스트 카드")
         matched = True
     elif re.fullmatch(r"[3-9]", first):

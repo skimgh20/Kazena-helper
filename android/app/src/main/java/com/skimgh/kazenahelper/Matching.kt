@@ -243,17 +243,46 @@ object Matching {
         EffectRule(Regex("(운명|카드|갈래)\\s*\\d+\\s*(개|장|갈래)?\\s*중\\s*1\\s*(개|장|갈래)?\\s*(선택|획득)?"), 30, "여러 개 중 1개 고르는 선택권"),
         EffectRule(Regex("희귀\\s*운명"), 25, "희귀 운명 획득"),
         EffectRule(Regex("전설\\s*(장비|카드|운명)"), 25, "전설 등급 보상"),
-        EffectRule(Regex("희귀\\s*[~\\-–]\\s*전설[^.\\n]{0,10}장비|장비\\s*(획득|얻)"), 30, "장비 획득"),
-        EffectRule(Regex("카드\\s*\\d*\\s*장\\s*제거|선택\\s*카드\\s*제거"), 18, "카드 제거 (덱 압축)"),
+        EffectRule(Regex("희귀\\s*[~\\-–]\\s*전설[^.\\n]{0,10}장비|장비\\s*(획득|얻)|장비\\s*\\["), 30, "장비 획득"),
+        EffectRule(Regex("신\\s*번뜩임"), 65, "신 번뜩임 부여 (희귀)"),
+        EffectRule(Regex("세이크리드\\s*번뜩임"), 55, "세이크리드 번뜩임 부여 (희귀)"),
+        EffectRule(Regex("(?<!신\\s)(?<!세이크리드\\s)번뜩임\\s*(부여|획득)?"), 25, "번뜩임 부여"),
         EffectRule(Regex("스트레스\\s*\\d*\\s*감소"), 8, "스트레스 감소"),
         EffectRule(Regex("열정\\s*약점|약점\\s*\\d+"), 6, "약점 부여"),
-        EffectRule(Regex("잔불"), 5, "잔불 부여"),
-        EffectRule(Regex("주사위|확률|성공\\s*시|실패\\s*시"), -40, "확률·조건부라 실패하면 날아감"),
+        EffectRule(Regex("잔불"), 4, "잔불 부여"),
+        EffectRule(Regex("강인도\\s*피해"), 3, "강인도 피해"),
+        EffectRule(Regex("취약\\s*\\d+"), 6, "취약 부여"),
+        EffectRule(Regex("약화\\s*\\d+"), 6, "약화 부여"),
+        EffectRule(Regex("회피\\s*\\d+"), 6, "회피 이득"),
+        EffectRule(Regex("불굴\\s*\\d+"), 10, "불굴 이득"),
+        EffectRule(Regex("개전"), 30, "개전 (전투 시작부터 발동)"),
+        EffectRule(Regex("유일"), 12, "유일 카드"),
+        EffectRule(Regex("소멸\\s*2"), 15, "소멸 2 (두 번 사용 가능)"),
+        EffectRule(Regex("소멸(?!\\s*2)"), -25, "소멸 (한 번 쓰고 사라짐)"),
+        // 무작위 보상 자체(장비·운명 선택)는 페널티가 아니다. 버프가
+        // 무작위 카드에 붙어 원하는 카드에 안 갈 때만 깎는다.
+        EffectRule(Regex("무작위[^.\\n]{0,14}카드[^.\\n]{0,24}(피해|증가|강화)"), -20, "무작위 카드에 붙어 원하는 곳에 안 감"),
+        EffectRule(Regex("저주\\s*카드[^.\\n]{0,12}(획득|추가|강제)|저주\\s*카드\\s*\\d*\\s*장"), -40, "저주 카드 강제 획득"),
+        EffectRule(Regex("카드\\s*\\d*\\s*장\\s*복제|선택\\s*카드\\s*복제"), 10, "카드 복제 (덱이 불어남)"),
+        EffectRule(Regex("선택\\s*카드\\s*제거|카드\\s*제거"), 16, "카드 제거 (덱 압축)"),
+        EffectRule(Regex("생성"), 8, "카드 생성 효과"),
         EffectRule(Regex("드로우|카드[를을]?\\s*\\d*\\s*장\\s*(뽑|드로우)"), 20, "드로우 효과"),
         EffectRule(Regex("(AP|행동력)[이가은는]?\\s*\\d*\\s*(획득|회복|증가|얻)"), 25, "행동력(AP) 이득"),
         EffectRule(Regex("에고\\s*포인트"), 15, "에고 포인트 이득"),
-        EffectRule(Regex("사기\\s*\\d+"), 8, "사기 이득"),
         EffectRule(Regex("이벤트\\s*\\[?.*\\]?\\s*발생"), 5, "이벤트 발생 (결과 미확인)")
+    )
+
+    // 숫자 크기가 곧 가치인 효과는 수치에 비례해 점수를 준다.
+    private data class NumericRule(
+        val pattern: Regex, val perPoint: Int, val cap: Int, val reason: String
+    )
+
+    private val NUMERIC_RULES = listOf(
+        NumericRule(Regex("사기\\s*(\\d+)(?!\\s*감소)"), 13, 4, "사기 %s 이득"),
+        NumericRule(Regex("결의\\s*(\\d+)(?!\\s*감소)"), 9, 4, "결의 %s 이득"),
+        NumericRule(Regex("카드\\s*(\\d+)\\s*장\\s*제거"), 16, 3, "카드 %s장 제거 (덱 압축)"),
+        NumericRule(Regex("피해\\s*감소\\s*(\\d+)"), 4, 4, "피해 감소 %s"),
+        NumericRule(Regex("스트레스\\s*(\\d+)\\s*증가"), -6, 10, "스트레스 %s 증가")
     )
 
     /** OCR 텍스트를 선택지 단위로 나눈다. 3칸 분할 OCR은 CHOICE_SEPARATOR 로 칸을 구분한다. */
@@ -325,10 +354,38 @@ object Matching {
                 matched = true
             }
         }
-        // % 수치: 피해·치유·실드 증가는 수치에 비례하되 상한을 둔다.
+        for (rule in NUMERIC_RULES) {
+            val m = rule.pattern.find(segment)
+            if (m != null) {
+                val value = minOf(m.groupValues[1].toInt(), rule.cap)
+                score += rule.perPoint * value
+                reasons.add(rule.reason.format(m.groupValues[1]))
+                matched = true
+            }
+        }
+        // 확률: 추가 생성이 붙으면 이득이고, 주사위·성공/실패 조건은 실패하면 날아간다.
+        when {
+            Regex("확률[^.\\n]{0,16}(추가|생성)").containsMatchIn(segment) -> {
+                score += 25
+                reasons.add("확률 추가 생성")
+                matched = true
+            }
+            Regex("주사위|성공\\s*시|실패\\s*시").containsMatchIn(segment) -> {
+                score -= 40
+                reasons.add("주사위·조건부라 실패하면 날아감")
+                matched = true
+            }
+            "확률" in segment -> {
+                score -= 15
+                reasons.add("확률에 맡기는 효과")
+                matched = true
+            }
+        }
+        // % 수치: 피해·치유·실드 증가는 수치에 비례한다. 60%를 넘으면
+        // 기울기를 낮추되, 212%와 159%처럼 큰 수치끼리도 차이가 나게 한다.
         for (m in Regex("(피해|치유|실드|보호막|회복)[^%\\n]{0,20}?(\\d+)\\s*%").findAll(segment)) {
             val value = m.groupValues[2].toInt()
-            score += minOf(value, 60) * 0.6
+            score += minOf(value, 60) * 0.6 + maxOf(0, minOf(value, 300) - 60) * 0.15
             reasons.add("${m.groupValues[1]} ${value}% 효과")
             matched = true
         }
@@ -347,14 +404,22 @@ object Matching {
         if (credit != null) {
             val value = (credit.groupValues[1].ifEmpty { credit.groupValues[2] }).toInt()
             val conditional = "모을" in segment || "모으면" in segment
-            score += minOf(value / 25.0, 8.0) * (if (conditional) 0.3 else 1.0)
-            reasons.add("크레딧 $value ${if (conditional) "조건부 " else ""}획득")
+            val spent = Regex("크레딧\\s*\\d+\\s*(감소|소모|지불)").containsMatchIn(segment)
+            val gain = minOf(value / 25.0, 8.0) * (if (conditional) 0.3 else 1.0)
+            score += if (spent) -gain else gain
+            reasons.add(
+                "크레딧 $value " + when {
+                    spent -> "지불"
+                    conditional -> "조건부 획득"
+                    else -> "획득"
+                }
+            )
             matched = true
         }
         // 카드 비용 표기(첫 줄 숫자): 0코스트는 가볍게 +, 높은 코스트는 가볍게 -.
         val first = segment.trim().lines().firstOrNull()?.trim() ?: ""
         if (first == "0") {
-            score += 12
+            score += 18
             reasons.add("0코스트 카드")
             matched = true
         } else if (Regex("[3-9]").matches(first)) {
