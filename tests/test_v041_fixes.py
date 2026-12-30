@@ -506,9 +506,9 @@ class BundleFallbackM7Test(unittest.TestCase):
 
 class LowFixesTest(unittest.TestCase):
     def test_version_and_readme_match(self):
-        self.assertEqual(__version__, "0.5.1")
+        self.assertEqual(__version__, "0.5.2")
         with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
-            self.assertIn("v0.5.1", f.readline())
+            self.assertIn("v0.5.2", f.readline())
 
     def test_image_file_size_cap(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -215,7 +215,7 @@ class TabBarLayoutTest {
         val titles = (0..4).map { (find(activity, "tab_label_$it") as TextView).text.toString() }
         assertEquals(listOf("홈·오버레이", "검색", "캐릭·카드", "체크", "일정·쿠폰"), titles)
         val texts = allViews(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }
-        assertTrue("헤더 버전 배지가 v1.1.0이 아님", texts.contains("v1.1.0"))
+        assertTrue("헤더 버전 배지가 v1.1.1이 아님", texts.contains("v1.1.1"))
     }
 
     @Test

@@ -487,7 +487,7 @@ class AppWiringTest(unittest.TestCase):
     """tkinter 없이도 앱 소스가 v0.5.1 기능과 연결돼 있는지 확인한다."""
 
     def test_version_bumped(self):
-        self.assertEqual(__version__, "0.5.1")
+        self.assertEqual(__version__, "0.5.2")
 
     def test_app_wires_upscale_and_adb_checkbox(self):
         with open(os.path.join(ROOT, "kazena_helper", "app.py"), encoding="utf-8") as f:

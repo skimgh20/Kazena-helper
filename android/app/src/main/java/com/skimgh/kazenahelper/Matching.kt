@@ -285,6 +285,98 @@ object Matching {
         NumericRule(Regex("스트레스\\s*(\\d+)\\s*증가"), -6, 10, "스트레스 %s 증가")
     )
 
+    // ---------- v1.1.1: 추가 타격·코스트 효율 규칙 (PC v0.5.2와 같은 규칙) ----------
+    // 2026-12-30 메이린 '승룡각' 번뜩임 3선택(실제 화면)을 기존 규칙이 오판했다.
+    //  - '연속: 타격 2회 추가'(1코)를 '피해 200%'(2코)보다 낮게 봐서 피해 %만 큰
+    //    가운데를 권했다. '타격 N회 추가'는 타격 횟수 자체를 늘린다.
+    //  - 같은 피해라도 코스트가 높으면 AP 대비 효율이 떨어지므로 나눠 보정한다.
+    // '타격 N회 추가' / 'N회 추가 타격' 모두 잡고, OCR이 줄바꿈·콜론을 흘려도
+    // ('연속 타격\n2회 추가') 같은 규칙으로 읽는다.
+    private val EXTRA_HIT_RE = Regex(
+        "(?:타\\s*격|타각)\\s*(\\d+)\\s*회\\s*추\\s*가" +
+            "|(\\d+)\\s*회\\s*추\\s*가\\s*(?:타\\s*격|타각)"
+    )
+    private val EXTRA_HIT_CAP_RE = Regex("최대\\s*(\\d+)\\s*회")
+    private val CHAIN_RE = Regex("연\\s*[속숙]")
+    private const val W_CHAIN = 10.0          // 연속: 타격 N회 추가 — 타격 (N+1)회
+    private const val W_NEXT = 6.0            // 다음 발동하는 카드 타격 N회 추가
+    private const val W_NEXT_BASIC = 5.0      // 다음 기본 공격 카드 — 대상이 좁아 낮게
+    private const val W_NEXT_PASSION = 7.0    // 다음 열정 카드 — 범위가 넓어 높게
+    private const val W_SCALE = 54.0          // ~수만큼 타격 1회 추가 (최대 N회로 비례)
+    private const val W_COND = 7.0            // 상태·조건 충족 시 타격 N회 추가
+    private const val W_CHANCE = 3.0          // 확률로 타격 N회 추가
+    private const val COST_AP_SLOPE = 0.35    // 코스트 1 초과분 1당 AP 효율 나눗셈
+
+    /** 첫 줄의 카드 비용 표기('0'~'9', 'X'). 없으면 null.
+     *  OCR이 '2 승룡각'처럼 비용과 이름을 한 줄로 읽어도 비용만 꺼낸다.
+     *  '1턴간 ...'처럼 숫자 뒤에 글자가 바로 오면 비용으로 보지 않는다. */
+    internal fun cardCost(text: String?): String? {
+        for (raw in (text ?: "").lines()) {
+            val line = raw.trim()
+            if (line.isEmpty()) continue
+            val m = Regex("^([0-9Xx])(?:\\s|$)").find(line) ?: return null
+            return m.groupValues[1]
+        }
+        return null
+    }
+
+    /** '타격 N회 추가' 효과의 점수와 이유. 없으면 (0.0, 빈 목록). */
+    internal fun extraHitBonus(text: String): Pair<Double, List<String>> {
+        var score = 0.0
+        val reasons = ArrayList<String>()
+        val flat = text.replace('\n', ' ')
+        for (m in EXTRA_HIT_RE.findAll(text)) {
+            val nStr = m.groupValues[1].ifEmpty { m.groupValues[2] }
+            val n = nStr.toIntOrNull() ?: continue
+            val from = maxOf(0, m.range.first - 44)
+            val before = flat.substring(from, m.range.first)
+            val afterEnd = minOf(flat.length, m.range.last + 1 + 18)
+            val after = flat.substring(m.range.last + 1, afterEnd)
+            val cap = EXTRA_HIT_CAP_RE.find(after)?.groupValues?.get(1)?.toIntOrNull()
+            val idxNext = before.lastIndexOf("다음")
+            if (idxNext >= 0 && before.length - idxNext <= 40) {
+                val span = before.substring(idxNext) + " " + after
+                when {
+                    "기본" in span -> {
+                        score += n * W_NEXT_BASIC
+                        reasons.add("다음 기본 공격 카드에 타격 ${n}회 추가 (대상이 좁음)")
+                    }
+                    "열정" in span -> {
+                        score += n * W_NEXT_PASSION
+                        reasons.add("다음 열정 카드에 타격 ${n}회 추가")
+                    }
+                    else -> {
+                        score += n * W_NEXT
+                        reasons.add("다음 카드에 타격 ${n}회 추가")
+                    }
+                }
+                continue
+            }
+            val idxScale = before.lastIndexOf("수만큼")
+            if (idxScale >= 0 && before.length - idxScale <= 30) {
+                score += W_SCALE * (if (cap != null) minOf(cap, 5) / 5.0 else 1.0)
+                reasons.add(
+                    "조건 수만큼 타격 ${n}회 추가" + if (cap != null) " (최대 ${cap}회)" else ""
+                )
+                continue
+            }
+            val chains = CHAIN_RE.findAll(before).toList()
+            if (chains.isNotEmpty() && before.length - chains.last().range.first <= 12) {
+                score += n * W_CHAIN
+                reasons.add("연속: 타격 ${n}회 추가 (총 타격 ${n + 1}회)")
+                continue
+            }
+            if ("확률" in before.takeLast(20)) {
+                score += n * W_CHANCE
+                reasons.add("확률로 타격 ${n}회 추가")
+                continue
+            }
+            score += n * W_COND
+            reasons.add("조건 충족 시 타격 ${n}회 추가")
+        }
+        return Pair(score, reasons)
+    }
+
     /** OCR 텍스트를 선택지 단위로 나눈다. 3칸 분할 OCR은 CHOICE_SEPARATOR 로 칸을 구분한다. */
     fun splitChoiceSegments(text: String): List<String> {
         val parts = when {
@@ -416,16 +508,27 @@ object Matching {
             )
             matched = true
         }
-        // 카드 비용 표기(첫 줄 숫자): 0코스트는 가볍게 +, 높은 코스트는 가볍게 -.
-        val first = segment.trim().lines().firstOrNull()?.trim() ?: ""
-        if (first == "0") {
+        // 추가 타격: 타격 횟수가 곧 피해 배수라 크게 반영한다 (v1.1.1).
+        val (extraScore, extraReasons) = extraHitBonus(segment)
+        if (extraReasons.isNotEmpty()) {
+            score += extraScore
+            reasons.addAll(extraReasons)
+            matched = true
+        }
+        // 카드 비용 표기: 0코스트는 가볍게 +, 1코스트 초과분은 AP 효율만큼 나눠 보정.
+        // (2코 피해 200%가 1코 피해 100%와 비슷한 효율이 되게 — 코스트만으로 앞서지 않게)
+        val cost = cardCost(segment)
+        if (cost == "0") {
             score += 18
             reasons.add("0코스트 카드")
             matched = true
-        } else if (Regex("[3-9]").matches(first)) {
-            score -= 6
-            reasons.add("${first}코스트라 무거움")
-            matched = true
+        } else if (cost != null && cost.all { it.isDigit() } && cost.toInt() >= 2 && matched) {
+            val c = cost.toInt()
+            val factor = 1 + COST_AP_SLOPE * (c - 1)
+            score /= factor
+            val factorText = if (factor == Math.floor(factor)) factor.toLong().toString()
+                else factor.toString()
+            reasons.add("${c}코스트 카드 — AP 효율 보정 (÷$factorText)")
         }
         if (!matched) return null
         reasons.add("효과 문구 기준 비교 (등급 데이터 미확인)")

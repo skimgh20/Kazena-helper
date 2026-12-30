@@ -240,6 +240,89 @@ _NUMERIC_RULES = [
     (r"스트레스\s*(\d+)\s*증가", -6, 10, "스트레스 {} 증가"),
 ]
 
+# ---------- v0.5.2: 추가 타격·코스트 효율 규칙 ----------
+# 2026-12-30 메이린 '승룡각' 번뜩임 3선택(실제 화면)을 기존 규칙이 오판했다.
+#  - '연속: 타격 2회 추가'(1코)를 '피해 200%'(2코)보다 낮게 봐서, 피해 %만
+#    큰 가운데를 권했다. '타격 N회 추가'는 타격 횟수 자체를 늘린다.
+#  - 같은 피해라도 코스트가 높으면 AP 대비 효율이 떨어지므로 나눠 보정한다.
+#    (2코 피해 200% ≈ 1코 피해 100%, 코스트만으로 앞서지 않게)
+# '타격 N회 추가' / 'N회 추가 타격' 모두 잡고, OCR이 줄바꿈·콜론을 흘려도
+# ('연속 타격\n2회 추가') 같은 규칙으로 읽는다.
+_EXTRA_HIT_RE = re.compile(
+    r"(?:타\s*격|타각)\s*(\d+)\s*회\s*추\s*가"
+    r"|(\d+)\s*회\s*추\s*가\s*(?:타\s*격|타각)")
+_EXTRA_HIT_CAP_RE = re.compile(r"최대\s*(\d+)\s*회")
+_CHAIN_RE = re.compile(r"연\s*[속숙]")
+_EXTRA_HIT_W = {
+    "chain": 10.0,        # 연속: 타격 N회 추가 — 매번 붙는 추가 타격, 타격 (N+1)회
+    "next": 6.0,          # 다음 발동하는 카드 타격 N회 추가 — 다음 카드 1장에만
+    "next_basic": 5.0,    # 다음 기본 공격 카드 — 대상이 좁아 조금 낮게
+    "next_passion": 7.0,  # 다음 열정 카드 — 범위가 넓어 조금 높게
+    "scale": 54.0,        # ~수만큼 타격 1회 추가 — 조건 수만큼 늘어남 (최대 N회로 비례)
+    "cond": 7.0,          # 상태·조건 충족 시 타격 N회 추가
+    "chance": 3.0,        # 확률로 타격 N회 추가
+}
+_COST_AP_SLOPE = 0.35    # 코스트 1 초과분 1당 AP 효율 나눗셈 (+35%)
+
+
+def _card_cost(text):
+    """첫 줄의 카드 비용 표기('0'~'9', 'X'). 없으면 None.
+
+    OCR이 '2 승룡각'처럼 비용과 이름을 한 줄로 읽어도 비용만 꺼낸다.
+    '1턴간 ...'처럼 숫자 뒤에 글자가 바로 오면 비용으로 보지 않는다.
+    """
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        m = re.match(r"^([0-9Xx])(?:\s|$)", line)
+        return m.group(1) if m else None
+    return None
+
+
+def _extra_hit_bonus(text):
+    """'타격 N회 추가' 효과의 점수와 이유. 없으면 (0.0, [])."""
+    score = 0.0
+    reasons = []
+    flat = str(text or "").replace("\n", " ")
+    for m in _EXTRA_HIT_RE.finditer(str(text or "")):
+        n = int(m.group(1) or m.group(2))
+        before = flat[max(0, m.start() - 44):m.start()]
+        after = flat[m.end():m.end() + 18]
+        cap_m = _EXTRA_HIT_CAP_RE.search(after)
+        cap = int(cap_m.group(1)) if cap_m else None
+        idx_next = before.rfind("다음")
+        if idx_next >= 0 and len(before) - idx_next <= 40:
+            span = before[idx_next:] + " " + after
+            if "기본" in span:
+                score += n * _EXTRA_HIT_W["next_basic"]
+                reasons.append(f"다음 기본 공격 카드에 타격 {n}회 추가 (대상이 좁음)")
+            elif "열정" in span:
+                score += n * _EXTRA_HIT_W["next_passion"]
+                reasons.append(f"다음 열정 카드에 타격 {n}회 추가")
+            else:
+                score += n * _EXTRA_HIT_W["next"]
+                reasons.append(f"다음 카드에 타격 {n}회 추가")
+            continue
+        idx_scale = before.rfind("수만큼")
+        if idx_scale >= 0 and len(before) - idx_scale <= 30:
+            score += _EXTRA_HIT_W["scale"] * (min(cap, 5) / 5 if cap else 1.0)
+            reasons.append(f"조건 수만큼 타격 {n}회 추가"
+                           + (f" (최대 {cap}회)" if cap else ""))
+            continue
+        chains = list(_CHAIN_RE.finditer(before))
+        if chains and len(before) - chains[-1].start() <= 12:
+            score += n * _EXTRA_HIT_W["chain"]
+            reasons.append(f"연속: 타격 {n}회 추가 (총 타격 {n + 1}회)")
+            continue
+        if "확률" in before[-20:]:
+            score += n * _EXTRA_HIT_W["chance"]
+            reasons.append(f"확률로 타격 {n}회 추가")
+            continue
+        score += n * _EXTRA_HIT_W["cond"]
+        reasons.append(f"조건 충족 시 타격 {n}회 추가")
+    return score, reasons
+
 
 def split_choice_segments(text):
     """OCR 텍스트를 선택지 단위로 나눈다.
@@ -377,16 +460,23 @@ def _effect_choice(segment, index, total=3):
         reasons.append(
             f"크레딧 {value} {'지불' if spent else '조건부 획득' if conditional else '획득'}")
         matched = True
-    # 카드 비용 표기(첫 줄 숫자): 0코스트는 가볍게 +, 높은 코스트는 가볍게 -.
-    first = text.strip().splitlines()[0].strip() if text.strip() else ""
-    if re.fullmatch(r"0", first):
+    # 추가 타격: 타격 횟수가 곧 피해 배수라 크게 반영한다 (v0.5.2).
+    extra_score, extra_reasons = _extra_hit_bonus(text)
+    if extra_reasons:
+        score += extra_score
+        reasons.extend(extra_reasons)
+        matched = True
+    # 카드 비용 표기: 0코스트는 가볍게 +, 1코스트 초과분은 AP 효율만큼 나눠 보정.
+    # (2코 피해 200%가 1코 피해 100%와 비슷한 효율이 되게 — 코스트만으로 앞서지 않게)
+    cost = _card_cost(text)
+    if cost == "0":
         score += 18
         reasons.append("0코스트 카드")
         matched = True
-    elif re.fullmatch(r"[3-9]", first):
-        score -= 6
-        reasons.append(f"{first}코스트라 무거움")
-        matched = True
+    elif cost and cost.isdigit() and int(cost) >= 2 and matched:
+        factor = 1 + _COST_AP_SLOPE * (int(cost) - 1)
+        score = score / factor
+        reasons.append(f"{cost}코스트 카드 — AP 효율 보정 (÷{factor:g})")
     if not matched:
         return None
     return {
