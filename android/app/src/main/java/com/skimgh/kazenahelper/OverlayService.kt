@@ -633,12 +633,21 @@ class OverlayService : Service() {
         val advice = outcome.advice
         val primary = advice?.primary ?: "rank"
         val hasPick = if (advice != null) {
-            primary != "none" && (primary != "rank" || result.pick != null)
+            when (primary) {
+                "none" -> false
+                "rank" -> result.pick != null
+                "removal" -> advice.removal?.pick != null
+                "copy" -> advice.copy?.pick != null
+                "event_unknown" -> advice.eventUnknown?.pick != null
+                else -> true
+            }
         } else result.pick != null
         val kindBadge = when (primary) {
             "epiphany" -> "번뜩임"
-            "event" -> "이벤트"
+            "event", "event_unknown" -> "이벤트"
             "gear" -> "장비"
+            "removal" -> "제거"
+            "copy" -> "복제"
             else -> result.pick?.kind
         }
         val headline = when {
@@ -710,6 +719,9 @@ class OverlayService : Service() {
             "epiphany" -> advice?.epiphany?.let { addEpiphanyDetails(container, it) }
             "event" -> advice?.event?.let { addEventDetails(container, it) }
             "gear" -> advice?.gear?.let { addGearDetails(container, it) }
+            "removal" -> advice?.removal?.let { addRemovalDetails(container, it) }
+            "copy" -> advice?.copy?.let { addCopyDetails(container, it) }
+            "event_unknown" -> advice?.eventUnknown?.let { addEventUnknownDetails(container, it) }
             "rank" -> addRankDetails(container, result)
             else -> {
                 if (result.choices.isNotEmpty()) {
@@ -857,6 +869,132 @@ class OverlayService : Service() {
                 ellipsize = TextUtils.TruncateAt.END
             })
         }
+    }
+
+    /** 카드 제거: 읽은 카드 순위 + 유지(제거 금지) 경고, 폴백이면 파티 제거 우선순위. */
+    private fun addRemovalDetails(container: LinearLayout, advice: RemovalCopy.RemovalAdvice) {
+        container.addView(space(8))
+        if (advice.candidates.isNotEmpty()) {
+            val pick = advice.pick
+            var shown = 0
+            for ((i, c) in advice.candidates.withIndex()) {
+                if (c.isProtected) continue
+                if (shown >= 3) break
+                val mark = if (pick === c) "★ " else "${i + 1}. "
+                val color = if (pick === c) Palette.TEAL else Palette.TEXT
+                container.addView(
+                    textView("$mark${c.name} (${c.tier})", 13f, color, pick === c).apply {
+                        layoutParams = marginParams(top = 4)
+                    }
+                )
+                container.addView(textView("   ${c.reasons.firstOrNull() ?: ""}", 11f, Palette.MUTED).apply {
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                shown++
+            }
+            if (advice.protectedCards.isNotEmpty()) {
+                container.addView(
+                    textView(
+                        "유지! 제거 금지: " + advice.protectedCards.joinToString(" · ") { it.name },
+                        12f, Palette.GOLD, true
+                    ).apply { layoutParams = marginParams(top = 6) }
+                )
+            }
+        }
+        if (advice.fallback) {
+            // 화면에서 카드 이름을 못 읽었을 때: 파티 기준 제거 우선순위를 바로 보여준다.
+            for ((i, line) in advice.lines.withIndex()) {
+                if (line.startsWith("· ") || line.startsWith("   유지!") ||
+                    line.startsWith(ChaosGuide.EMPTY_PARTY_HINT.take(12))
+                ) {
+                    container.addView(
+                        textView(line, 11.5f, if (line.startsWith("   유지!")) Palette.GOLD else Palette.TEXT).apply {
+                            layoutParams = marginParams(top = 2)
+                            maxLines = 2
+                            ellipsize = TextUtils.TruncateAt.END
+                        }
+                    )
+                }
+                if (i > 12) break
+            }
+            if (advice.party.isEmpty()) {
+                container.addView(
+                    textView(ChaosGuide.EMPTY_PARTY_HINT, 11f, Palette.MUTED).apply {
+                        layoutParams = marginParams(top = 4)
+                    }
+                )
+            }
+        }
+        container.addView(
+            textView(RemovalCopy.REMOVE_COMMON_ORDER.first(), 11f, Palette.MUTED).apply {
+                layoutParams = marginParams(top = 6)
+            }
+        )
+    }
+
+    /** 카드 복제: 효과 문구로 변형을 구분한 추천과 파티 복제 우선순위. */
+    private fun addCopyDetails(container: LinearLayout, advice: RemovalCopy.CopyAdvice) {
+        container.addView(space(8))
+        val pick = advice.pick
+        if (advice.candidates.isNotEmpty()) {
+            for ((i, c) in advice.candidates.take(3).withIndex()) {
+                val mark = if (pick === c) "★ " else "${i + 1}. "
+                val color = if (pick === c) Palette.TEAL else Palette.TEXT
+                container.addView(
+                    textView("$mark${c.label}", 13f, color, pick === c).apply {
+                        layoutParams = marginParams(top = 4)
+                    }
+                )
+                val reason = c.reasons.firstOrNull { it.contains("핸드로 이동") || it.contains("복제 우선") || it.contains("복제 추천") }
+                    ?: c.reasons.firstOrNull() ?: ""
+                if (reason.isNotEmpty()) {
+                    container.addView(textView("   $reason", 11f, Palette.MUTED).apply {
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                }
+                if (c.effect.isNotEmpty()) {
+                    container.addView(textView("   효과: ${c.effect}", 11f, Palette.MUTED).apply {
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                }
+            }
+        }
+        if (advice.fallback) {
+            for (line in advice.lines) {
+                if (line.startsWith("· ") || line.startsWith("▲")) {
+                    container.addView(textView(line, 11.5f, Palette.TEXT).apply {
+                        layoutParams = marginParams(top = 2)
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                }
+            }
+        }
+    }
+
+    /** 이벤트 DB에 없는 이벤트: 화면 선택지 문구만으로 비교한 1순위. */
+    private fun addEventUnknownDetails(container: LinearLayout, advice: Advisor.UnknownEventAdvice) {
+        container.addView(space(8))
+        val pick = advice.pick
+        for ((i, c) in advice.options.take(3).withIndex()) {
+            val mark = if (pick === c) "★ " else "${i + 1}. "
+            val color = if (pick === c) Palette.TEAL else Palette.TEXT
+            container.addView(textView("$mark${c.name} (${Math.round(c.score)}점)", 13f, color, pick === c).apply {
+                layoutParams = marginParams(top = 4)
+            })
+            container.addView(textView("   ${c.effect}", 11f, Palette.MUTED).apply {
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            })
+        }
+        container.addView(
+            textView("※ 이벤트 DB에 없는 화면 — 선택지 문구 기준 비교(절대값 아님)", 11f, Palette.MUTED).apply {
+                layoutParams = marginParams(top = 6)
+            }
+        )
     }
 
     /** 기존 선택지 순위(전투원·카드·효과 비교). */

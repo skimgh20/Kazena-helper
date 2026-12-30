@@ -101,7 +101,10 @@ object Analyzer {
         val split = SlotOcr.ocrWithSplit(width, height, 0, ocrRegion) { text ->
             Matching.rankChoices(text, data, owned, targets, party).choices.isNotEmpty() ||
                 Advisor.epiphanyAdvice(text, party, data) != null ||
-                Advisor.eventAdviceFromText(text, party, data) != null
+                Advisor.eventAdviceFromText(text, party, data) != null ||
+                // v1.1.2: 카드 제거·복제 화면 헤더, DB에 없는 이벤트 화면 선택지 문구
+                RemovalCopy.isRemovalScreen(text) || RemovalCopy.isCopyScreen(text) ||
+                Advisor.looksLikeEventScreen(text)
         }
         // v1.1.0: 번뜩임·이벤트·장비 즉답 조언까지 함께 만든다.
         val advice = Advisor.advise(split.text, data, party, owned, targets)

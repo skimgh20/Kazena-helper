@@ -14,7 +14,7 @@
 
 import re
 
-from . import cards, data, matching, roles
+from . import cards, data, matching, removal_copy, roles
 
 GUIDE_EQUIPMENT = data.GUIDE_EQUIPMENT
 GUIDE_EVENTS = data.GUIDE_EVENTS
@@ -481,11 +481,22 @@ def find_events(text):
         seen.add(eid)
         hits.append((ev, how))
 
-    # 1) 이벤트 이름 (정확 + 4글자 이상 1글자 오인식)
+    # 1) 이벤트 이름 (정확 매칭 우선, 오인식 보정은 매우 제한적으로만)
+    # v0.5.3: 이벤트 이름은 대부분 8자 이하라 1글자만 달라도 다른 이벤트로 오인된다
+    # (실제 화면 `성서의 감시자` → DB `금서의 감시자` 오매칭). 그래서 오인식 매칭은
+    # 8자 이상 이름에서 1글자 차이·유사도 0.9 이상일 때만 받고, 화면이
+    # `이벤트 [다른 이름]`으로 DB에 없는 다른 이벤트를 가리키면 퍼지 매칭을 버린다.
     names = _event_names()
+    event_refs = {matching.normalize(x) for x in _EVENT_REF_RE.findall(text)}
     for m in matching.match_names(text, names):
-        if not m["exact"] and len(matching.normalize(m["name"])) < 5:
-            continue  # '간식 시간'→'배식 시간' 같은 짧은 이름 오인식 방지
+        nn = matching.normalize(m["name"])
+        if not m["exact"]:
+            window = m.get("matched") or ""
+            dist = matching.edit_distance(window, nn, limit=2)
+            if len(nn) < 8 or dist > 1 or (1 - dist / len(nn)) < 0.9:
+                continue
+            if event_refs and nn not in event_refs:
+                continue
         for ev in GUIDE_EVENTS:
             if ev.get("name") == m["name"]:
                 add(ev, f"이벤트 이름 '{m['name']}'")
@@ -548,6 +559,144 @@ def event_advice_from_text(text, party=()):
         "events": advices,
         "party": list(party),
         "matched_by": reasons[0],
+    }
+
+
+# ------------------------------------------------------------------ 이벤트 DB에 없는 이벤트 (v0.5.3)
+
+_EVENT_REF_RE = re.compile(r"이벤트\s*\[([^\]]+)\]")
+
+# 이벤트 선택지 화면임을 알려 주는 문구. DB에 없는 이벤트도 화면 문구만으로 비교한다.
+_EVENT_SCREEN_RE = re.compile(
+    r"이벤트\s*\[|이벤트\s*발생|선택\s*카드\s*1장\s*(?:번뜩임|복제|제거)|"
+    r"무작위\s*전투원\s*1회\s*번뜩임|장비\s*\[[^\]]+\]\s*획득|체력\s*\d+\s*%\s*감소"
+)
+_CHOICE_TITLE_EFFECT_WORDS = (
+    "획득", "증가", "감소", "피해", "치유", "실드", "드로우", "비용", "발동",
+    "대상", "아군", "자신의", "선택", "무작위", "장비", "이벤트", "체력",
+    "번뜩임", "카드", "스트레스", "크레딧", "소멸", "부여", "회복", "생성", "발생",
+)
+
+
+def _is_effect_line(line):
+    return matching.score_effect_text(line) is not None
+
+
+def _is_choice_title(line):
+    """이벤트 선택지 제목 줄인가 — 짧은 한글 구, 효과·비용 문구가 아닌 줄."""
+    stripped = str(line or "").strip()
+    norm = matching.normalize(stripped)
+    if len(norm) < 2 or len(norm) > 12:
+        return False
+    if not re.fullmatch(r"[가-힣][가-힣\s]+", stripped):
+        return False
+    if stripped.endswith(".") or stripped.endswith("。"):
+        return False
+    if any(w in stripped for w in _CHOICE_TITLE_EFFECT_WORDS):
+        return False
+    if _is_effect_line(stripped):
+        return False
+    return True
+
+
+def _choice_blocks(text):
+    """이벤트 화면의 선택지 블록 [{title, effect_lines}] — 줄 순서 기준."""
+    lines = [ln.strip() for ln in str(text or "").splitlines()]
+    cleaned = [ln for ln in lines if ln and ln != matching.CHOICE_SEPARATOR]
+    blocks = []
+    current = None
+    for i, line in enumerate(cleaned):
+        if _is_choice_title(line):
+            nxt = cleaned[i + 1] if i + 1 < len(cleaned) else ""
+            if nxt and _is_effect_line(nxt):
+                current = {"title": line, "effect_lines": []}
+                blocks.append(current)
+                continue
+        if current is not None:
+            current["effect_lines"].append(line)
+    return [b for b in blocks if b["effect_lines"]]
+
+
+def looks_like_event_screen(text):
+    """이벤트 선택지 화면처럼 보이는가(DB 매칭 여부와 무관)."""
+    return bool(_EVENT_SCREEN_RE.search(str(text or "")))
+
+
+def unknown_event_advice(text, party=()):
+    """이벤트 DB에 없는 이벤트 화면이면 화면 선택지 문구만으로 비교한 조언.
+
+    반환: dict 또는 None. 이벤트 보상·이름은 지어내지 않고, 화면에 적힌 선택지
+    문구(효과·비용)만 점수로 비교한다.
+    """
+    text = str(text or "")
+    if not _EVENT_SCREEN_RE.search(text):
+        return None
+    blocks = _choice_blocks(text)
+    if len(blocks) < 2:
+        return None
+    party = [p for p in (party or []) if isinstance(p, str) and p in data.JOB_OF][:3]
+    options = []
+    total = len(blocks)
+    for i, b in enumerate(blocks):
+        effect_text = "\n".join(b["effect_lines"])
+        body = b["title"] + "\n" + effect_text
+        scored = matching.score_effect_text(body)
+        base = scored["score"] if scored else 0.0
+        reasons = list(scored["reasons"]) if scored else []
+        bonus, party_reasons = roles.party_role_bonus(body, party)
+        pos = matching._position_label(i, total, body)
+        options.append({
+            "index": i,
+            "title": b["title"],
+            "position": pos,
+            "name": f"{pos} · {b['title']}",
+            "short_choice": f"{pos.split()[0]} {b['title']}",
+            "effect": effect_text.replace("\n", " / "),
+            "score": round(base + bonus, 1),
+            "base_score": round(base, 1),
+            "party_bonus": bonus,
+            "reasons": reasons + party_reasons,
+            "chosen": False,
+        })
+    ranked = sorted(options, key=lambda o: (-o["score"], o["index"]))
+    top = ranked[0]
+    tied = len(ranked) > 1 and ranked[1]["score"] == top["score"]
+    pick = None if tied or top["score"] <= 0 else top
+    if pick is not None:
+        pick["chosen"] = True
+    lines = [
+        "[이벤트 DB에 없는 이벤트] 이 화면은 CZN 길잡이 이벤트 DB에 없어. "
+        "이벤트 보상·이름은 지어내지 않고, 화면에 적힌 선택지 문구만으로 비교했어.",
+        "",
+    ]
+    for rank_i, c in enumerate(ranked):
+        mark = "★ 1순위 " if pick is c else f"{rank_i + 1}. "
+        lines.append(f"{mark}{c['name']} (점수 {c['score']})")
+        lines.append(f"     선택지 문구: {c['effect']}")
+        for r in c["reasons"]:
+            lines.append(f"     - {r}")
+    lines.append("")
+    lines.append("※ 등급·이벤트 데이터가 없는 화면이라 효과 문구 기준 비교야. 절대값이 아니야.")
+    if pick is not None:
+        headline = f"이벤트 DB에 없는 이벤트 · {pick['short_choice']} 추천"
+        summary = " · ".join(pick["reasons"][:2]) if pick["reasons"] else "효과 문구 기준 비교"
+    elif tied:
+        names = ", ".join(c["name"] for c in ranked if c["score"] == top["score"])
+        headline = "이벤트 DB에 없는 이벤트 — 1순위 동률"
+        summary = f"{names} 점수가 같아 파티·체력 상황을 보고 골라줘."
+    else:
+        headline = "이벤트 DB에 없는 이벤트 — 1순위 판정 보류 (미확인)"
+        summary = "선택지 문구 점수가 전부 낮거나 비용이라 권할 수 없어."
+    return {
+        "name": "",
+        "known": False,
+        "options": ranked,
+        "pick": pick,
+        "headline": headline,
+        "summary": summary,
+        "lines": lines,
+        "party": party,
+        "matched_by": "DB에 없는 이벤트",
     }
 
 
@@ -858,14 +1007,41 @@ def epiphany_advice(text, party=()):
 
 # ------------------------------------------------------------------ 통합 조언
 
+def is_removal_screen(text):
+    """OCR 텍스트가 `카드 제거` 화면인지 (v0.5.3)."""
+    return removal_copy.is_removal_screen(text)
+
+
+def is_copy_screen(text):
+    """OCR 텍스트가 `카드 복제` 화면인지 (v0.5.3)."""
+    return removal_copy.is_copy_screen(text)
+
+
+def removal_advice(text, party=()):
+    """`카드 제거` 화면 추천 (없으면 None)."""
+    return removal_copy.removal_advice(text, party)
+
+
+def copy_advice(text, party=()):
+    """`카드 복제` 화면 추천 (없으면 None)."""
+    return removal_copy.copy_advice(text, party)
+
+
 def advise(text, party=(), owned=(), card_info=None, targets=()):
-    """OCR/수동 입력 텍스트 하나로 이벤트·번뜩임·장비·기존 순위 판정을 모두 낸다."""
+    """OCR/수동 입력 텍스트 하나로 이벤트·번뜩임·장비·제거·복제·기존 순위 판정을 모두 낸다."""
     party = [p for p in (party or []) if isinstance(p, str) and p in data.JOB_OF][:3]
     text = str(text or "")
     rank = matching.rank_choices(
         text, owned=owned, card_info=card_info, targets=targets, party=party)
 
-    epiphany = epiphany_advice(text, party)
+    # v0.5.3: 카드 제거·복제 화면 자동 인식.
+    #  - 헤더가 분명한 화면(`제거할 카드` / `복제할 카드`)은 번뜩임·이벤트·장비보다 우선한다.
+    #    (카드 그리드 화면은 ` / ` 같은 글자 때문에 번뜩임 3선택으로 오인되기 쉽다.)
+    #  - 사건 선택지에도 나오는 약한 표현(`1장 제거`·`정화를 요구`·`1장 복제`)은
+    #    번뜩임·이벤트·장비가 하나도 없을 때만 제거·복제 화면으로 본다.
+    screen = removal_copy.screen_detection(text)
+    strong_screen = screen in ("copy", "removal")
+    epiphany = None if strong_screen else epiphany_advice(text, party)
     event = event_advice_from_text(text, party)
 
     gear_names = find_gear_names(text)
@@ -876,15 +1052,36 @@ def advise(text, party=(), owned=(), card_info=None, targets=()):
         if len(gear_names) > 1:
             gear["others"] = [g for g in gear_names if g != gear["found"]]
 
+    removal = None
+    copy = None
+    unknown_event = None
+    # 이벤트 이름 퍼지 매칭을 막았으므로, DB에 없는 이벤트 화면은 선택지 문구로 비교한다.
+    if epiphany is None and event is None and screen not in ("copy", "removal"):
+        unknown_event = unknown_event_advice(text, party)
+    if epiphany is None:
+        event_or_gear = event is not None or gear is not None or unknown_event is not None
+        if screen == "copy" or (screen == "copy_weak" and not event_or_gear):
+            copy = removal_copy.copy_advice(text, party)
+        if screen == "removal" or (screen == "removal_weak" and not event_or_gear):
+            removal = removal_copy.removal_advice(text, party)
+
     lines = []
     headline = ""
     summary = ""
 
-    # 우선순위: 번뜩임 문구가 실제 카드와 2칸 이상 맞으면 번뜩임 → 이벤트 → 장비 → 기존 순위
+    # 우선순위: 복제·제거 화면 → 번뜩임 → 이벤트 → 장비 → 기존 순위
     # 단, 이벤트 이름·선택지 없이 보상 '장비 이름'만 잡힌 경우엔 장비(누구 줄지)가 우선이다.
     event_primary = event is not None and not (
         gear is not None and str(event.get("matched_by", "")).startswith("보상 장비"))
-    if epiphany:
+    if copy is not None:
+        primary = "copy"
+        headline = copy["headline"]
+        summary = copy["summary"]
+    elif removal is not None:
+        primary = "removal"
+        headline = removal["headline"]
+        summary = removal["summary"]
+    elif epiphany:
         primary = "epiphany"
         headline = epiphany["headline"]
         summary = epiphany["summary"]
@@ -905,6 +1102,10 @@ def advise(text, party=(), owned=(), card_info=None, targets=()):
         primary = "event"
         headline = event["headline"]
         summary = "이벤트 보상 정보"
+    elif unknown_event is not None:
+        primary = "event_unknown"
+        headline = unknown_event["headline"]
+        summary = unknown_event["summary"]
     elif rank.get("pick"):
         primary = "rank"
         pick = rank["pick"]
@@ -916,15 +1117,27 @@ def advise(text, party=(), owned=(), card_info=None, targets=()):
         headline = "1순위 판정 불가 (미확인)"
         summary = rank.get("note", "")
 
-    if primary == "epiphany":
+    if primary == "copy":
+        lines.extend(copy["lines"])
+    elif primary == "removal":
+        lines.extend(removal["lines"])
+    elif primary == "epiphany":
         lines.extend(epiphany["lines"])
     elif primary == "event":
         lines.extend(event["lines"])
     elif primary == "gear":
         lines.extend(gear["lines"])
-    if primary in ("epiphany", "event", "gear"):
+    elif primary == "event_unknown":
+        lines.extend(unknown_event["lines"])
+    if primary in ("copy", "removal", "epiphany", "event", "gear", "event_unknown"):
         lines.append("")
 
+    if copy and primary != "copy":
+        lines.extend(copy["lines"])
+        lines.append("")
+    if removal and primary != "removal":
+        lines.extend(removal["lines"])
+        lines.append("")
     if epiphany and primary != "epiphany":
         lines.extend(epiphany["lines"])
         lines.append("")
@@ -933,6 +1146,9 @@ def advise(text, party=(), owned=(), card_info=None, targets=()):
         lines.append("")
     if gear and primary != "gear":
         lines.extend(gear["lines"])
+        lines.append("")
+    if unknown_event is not None and primary != "event_unknown":
+        lines.extend(unknown_event["lines"])
         lines.append("")
 
     # 기존 선택지 순위(전투원·카드·효과 비교). 보정된 번뜩임/이벤트/장비가
@@ -945,7 +1161,7 @@ def advise(text, party=(), owned=(), card_info=None, targets=()):
             lines.append(f"{mark}{choice['name']} ({choice['kind']}, 점수 {choice['score']})")
             for reason in choice.get("reasons", []):
                 lines.append(f"   - {reason}")
-    elif rank.get("choices"):
+    elif rank.get("choices") and primary != "event_unknown":
         lines.append("[선택지 문구 기본 비교 (참고)]")
         for i, choice in enumerate(rank.get("choices", []), 1):
             lines.append(f"{i}. {choice['name']} ({choice['kind']}, 점수 {choice['score']})")
@@ -959,6 +1175,10 @@ def advise(text, party=(), owned=(), card_info=None, targets=()):
         "epiphany": epiphany,
         "event": event,
         "gear": gear,
+        "removal": removal,
+        "copy": copy,
+        "event_unknown": unknown_event,
+        "screen": screen,
         "party": party,
     }
 

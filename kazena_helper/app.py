@@ -13,7 +13,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import (__version__, advisor, capture, cards, data, imaging, logic,
+from . import (__version__, advisor, capture, cards, chaos_guide, data, imaging, logic,
                matching, ocr, remote_data, schedule, storage, updater)
 
 FONT = ("맑은 고딕", 10)
@@ -313,6 +313,19 @@ class KazenaHelper(tk.Tk):
         for name, note in data.NOTES.items():
             lines.append(f"· {name}: {note}")
         lines += ["", "[미출시]"] + [f"· {n}" for n in data.UNRELEASED]
+        lines += ["", "[내 파티 제거·선택 공략]"]
+        favorites = self.checklist.get("favorite_combatants", [])
+        guide = chaos_guide.for_favorites(favorites)
+        if not guide["party_based"]:
+            lines.append(chaos_guide.EMPTY_PARTY_HINT)
+        for note in guide["notes"][:chaos_guide.MAX_OVERLAY_MEMBERS]:
+            if guide["party_based"]:
+                lines.append(f"· {note['name']} ({note['role']})")
+                lines.append(f"   제거: {note['remove']}")
+                lines.append(f"   선택: {note['pick']}")
+            else:
+                lines.append(f"· {note['name']}: 제거 {note['remove']} / 선택 {note['pick']}")
+        lines.append(f"  동선: {guide['route']}")
         lines += [
             "",
             "[미러링] 폰 화면을 PC에 띄우려면 scrcpy를 써. 📅 일정 탭에서 실행할 수 있어.",
@@ -678,6 +691,11 @@ class KazenaHelper(tk.Tk):
         ocr.ocr_with_split이 전체 화면으로 재시도해 결과를 합친다.
         """
         def probe(text):
+            # v0.5.3: 카드 제거·복제 화면은 헤더만 잡혀도, DB에 없는 이벤트는
+            # 선택지 문구가 잡히면 그 화면으로 확정한다.
+            if (advisor.is_copy_screen(text) or advisor.is_removal_screen(text)
+                    or advisor.looks_like_event_screen(text)):
+                return True
             return len(matching.rank_choices(
                 text, owned=owned, card_info=cards.CARD_INFO, targets=targets)["choices"])
 
@@ -762,8 +780,14 @@ class KazenaHelper(tk.Tk):
             text, party=party, owned=self.owned,
             card_info=cards.CARD_INFO, targets=self._check_targets())
         self._last_result = result
-        ok = result.get("primary") != "none" and (
-            result.get("primary") != "rank" or bool(result.get("rank", {}).get("pick")))
+        primary = result.get("primary")
+        ok = primary != "none" and (
+            primary != "rank" or bool(result.get("rank", {}).get("pick")))
+        if primary in ("removal", "copy"):
+            # 카드 이름을 못 읽어 파티 기준 폴백만 보여줄 때는 1순위 추천으로 표시하지 않는다.
+            ok = bool((result.get(primary) or {}).get("pick"))
+        elif primary == "event_unknown":
+            ok = bool((result.get("event_unknown") or {}).get("pick"))
         if ok:
             self.pick_label.configure(text=result["headline"], foreground="#1a7f37")
         else:
@@ -1080,9 +1104,13 @@ class KazenaHelper(tk.Tk):
         if not hasattr(self, "mini_pick"):
             return
         if isinstance(result, dict) and "headline" in result:
-            ok = result.get("primary") != "none" and (
-                result.get("primary") != "rank"
-                or bool(result.get("rank", {}).get("pick")))
+            primary = result.get("primary")
+            ok = primary != "none" and (
+                primary != "rank" or bool(result.get("rank", {}).get("pick")))
+            if primary in ("removal", "copy"):
+                ok = bool((result.get(primary) or {}).get("pick"))
+            elif primary == "event_unknown":
+                ok = bool((result.get("event_unknown") or {}).get("pick"))
             self.mini_pick.configure(
                 text=result.get("headline") or "1순위 판정 불가 (미확인)",
                 foreground="#1a7f37" if ok else "#cf222e")

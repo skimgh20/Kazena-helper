@@ -317,7 +317,7 @@ class MainActivityTest {
         assertTrue(hasTextContaining(activity, "중심부 — 물음표(사건) 위주로 복제·신 번뜩임을 노려"))
         assertTrue(hasTextContaining(activity, "'기억 소거' 대신 '심리 상담' 선택"))
         // 헤더 버전
-        assertTrue(hasTextContaining(activity, "v1.1.1"))
+        assertTrue(hasTextContaining(activity, "v1.1.2"))
     }
 
     @Test
@@ -332,7 +332,7 @@ class MainActivityTest {
         val activity = launch()
         assertTrue(hasTextContaining(activity, "즐겨찾기 파티 기준"))
         // 메이린
-        assertTrue(hasTextContaining(activity, "화룡경천·기본 방어 제거"))
+        assertTrue(hasTextContaining(activity, "화룡호신(기본 방어) 1순위 제거 · 화룡경천(여유 시) · 일격 2장 유지"))
         assertTrue(hasTextContaining(activity, "공방일체 II·승룡각 V·화룡의 보석·향족의 정신 우선"))
         // 베로니카
         assertTrue(hasTextContaining(activity, "기본 공격(속사탄)·금선화의 환상·결심의 펜던트·폭격 준비 제거"))

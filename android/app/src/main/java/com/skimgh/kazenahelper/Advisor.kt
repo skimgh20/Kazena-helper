@@ -106,6 +106,29 @@ object Advisor {
         val party: List<String>
     )
 
+    /** v1.1.2: 이벤트 DB에 없는 화면에서 화면 선택지 문구만으로 비교한 선택지. */
+    data class UnknownEventOption(
+        val index: Int,
+        val title: String,
+        val position: String,
+        val name: String,
+        val shortChoice: String,
+        val effect: String,
+        val score: Double,
+        val baseScore: Double,
+        val partyBonus: Double,
+        val reasons: List<String>
+    )
+
+    data class UnknownEventAdvice(
+        val options: List<UnknownEventOption>,
+        val pick: UnknownEventOption?,
+        val headline: String,
+        val summary: String,
+        val lines: List<String>,
+        val party: List<String>
+    )
+
     data class Advice(
         val primary: String,
         val headline: String,
@@ -115,7 +138,11 @@ object Advisor {
         val epiphany: EpiphanyAdvice?,
         val event: EventAdvice?,
         val gear: GearAdvice?,
-        val party: List<String>
+        val party: List<String>,
+        val removal: RemovalCopy.RemovalAdvice? = null,
+        val copy: RemovalCopy.CopyAdvice? = null,
+        val eventUnknown: UnknownEventAdvice? = null,
+        val screen: String? = null
     )
 
     data class SearchCard(val name: String, val owner: String, val lines: List<String>)
@@ -479,9 +506,19 @@ object Advisor {
             val id = eventId(ev)
             if (seen.add(id)) hits.add(Pair(ev, how))
         }
+        // v1.1.2: 이벤트 이름은 대부분 8자 이하라 1글자만 달라도 다른 이벤트로 오인된다
+        // (실제 화면 `성서의 감시자` → DB `금서의 감시자` 오매칭). 오인식 매칭은
+        // 8자 이상 이름에서 1글자 차이·유사도 0.9 이상일 때만 받고, 화면이
+        // `이벤트 [다른 이름]`으로 DB에 없는 다른 이벤트를 가리키면 퍼지 매칭을 버린다.
         val names = data.guideEvents.map { it.name }.filter { it.isNotEmpty() }
+        val eventRefs = EVENT_REF_RE.findAll(text).map { Matching.normalize(it.groupValues[1]) }.toSet()
         for (m in Matching.matchNames(text, names)) {
-            if (!m.exact && Matching.normalize(m.name).length < 5) continue
+            val nn = Matching.normalize(m.name)
+            if (!m.exact) {
+                val dist = Matching.editDistance(m.matched, nn, 2)
+                if (nn.length < 8 || dist > 1 || (1.0 - dist.toDouble() / nn.length) < 0.9) continue
+                if (eventRefs.isNotEmpty() && nn !in eventRefs) continue
+            }
             for (ev in data.guideEvents) if (ev.name == m.name) add(ev, "이벤트 이름 '${m.name}'")
         }
         for (gear in findGearNames(text, data, fuzzy = false)) {
@@ -530,6 +567,133 @@ object Advisor {
         val headline = first.headline + if (advices.size > 1) " 외 ${advices.size - 1}개 이벤트" else ""
         return first.copy(
             headline = headline, lines = lines, events = advices, matchedBy = reasons[0]
+        )
+    }
+
+    // ------------------------------------------------------------ 이벤트 DB에 없는 이벤트 (v1.1.2)
+
+    private val EVENT_REF_RE = Regex("이벤트\\s*\\[([^\\]]+)\\]")
+
+    // 이벤트 선택지 화면임을 알려 주는 문구. DB에 없는 이벤트도 화면 문구만으로 비교한다.
+    private val EVENT_SCREEN_RE = Regex(
+        "이벤트\\s*\\[|이벤트\\s*발생|선택\\s*카드\\s*1장\\s*(?:번뜩임|복제|제거)|" +
+            "무작위\\s*전투원\\s*1회\\s*번뜩임|장비\\s*\\[[^\\]]+\\]\\s*획득|체력\\s*\\d+\\s*%\\s*감소"
+    )
+    private val CHOICE_TITLE_EFFECT_WORDS = listOf(
+        "획득", "증가", "감소", "피해", "치유", "실드", "드로우", "비용", "발동",
+        "대상", "아군", "자신의", "선택", "무작위", "장비", "이벤트", "체력",
+        "번뜩임", "카드", "스트레스", "크레딧", "소멸", "부여", "회복", "생성", "발생"
+    )
+
+    private fun isEffectLine(line: String): Boolean =
+        Matching.scoreEffectText(line) != null
+
+    /** 이벤트 선택지 제목 줄인가 — 짧은 한글 구, 효과·비용 문구가 아닌 줄. */
+    private fun isChoiceTitle(line: String): Boolean {
+        val stripped = line.trim()
+        val norm = Matching.normalize(stripped)
+        if (norm.length < 2 || norm.length > 12) return false
+        if (!Regex("[가-힣][가-힣\\s]+").matches(stripped)) return false
+        if (stripped.endsWith(".") || stripped.endsWith("。")) return false
+        if (CHOICE_TITLE_EFFECT_WORDS.any { it in stripped }) return false
+        if (isEffectLine(stripped)) return false
+        return true
+    }
+
+    private data class ChoiceBlock(val title: String, val effectLines: List<String>)
+
+    /** 이벤트 화면의 선택지 블록 — 줄 순서 기준. */
+    private fun choiceBlocks(text: String): List<ChoiceBlock> {
+        val cleaned = text.split("\n").map { it.trim() }
+            .filter { it.isNotEmpty() && it != Matching.CHOICE_SEPARATOR }
+        val blocks = ArrayList<ChoiceBlock>()
+        var currentTitle: String? = null
+        var currentEffects = ArrayList<String>()
+        fun flush() {
+            if (currentTitle != null && currentEffects.isNotEmpty()) {
+                blocks.add(ChoiceBlock(currentTitle!!, currentEffects))
+            }
+            currentTitle = null
+            currentEffects = ArrayList()
+        }
+        for ((i, line) in cleaned.withIndex()) {
+            if (isChoiceTitle(line)) {
+                val nxt = if (i + 1 < cleaned.size) cleaned[i + 1] else ""
+                if (nxt.isNotEmpty() && isEffectLine(nxt)) {
+                    flush()
+                    currentTitle = line
+                    currentEffects = ArrayList()
+                    continue
+                }
+            }
+            if (currentTitle != null) currentEffects.add(line)
+        }
+        flush()
+        return blocks
+    }
+
+    fun looksLikeEventScreen(text: String): Boolean = EVENT_SCREEN_RE.containsMatchIn(text)
+
+    /** 이벤트 DB에 없는 이벤트 화면이면 화면 선택지 문구만으로 비교한 조언. */
+    fun unknownEventAdvice(text: String, party: List<String>, data: GameData): UnknownEventAdvice? {
+        if (!EVENT_SCREEN_RE.containsMatchIn(text)) return null
+        val blocks = choiceBlocks(text)
+        if (blocks.size < 2) return null
+        val p = party.filter { it in data.jobOf }.distinct().take(3)
+        val options = ArrayList<UnknownEventOption>()
+        val total = blocks.size
+        for ((i, b) in blocks.withIndex()) {
+            val effectText = b.effectLines.joinToString("\n")
+            val body = b.title + "\n" + effectText
+            val scored = Matching.scoreEffectText(body)
+            val base = scored?.first ?: 0.0
+            val reasons = ArrayList<String>()
+            scored?.second?.let { reasons.addAll(it) }
+            val (bonus, partyReasons) = Roles.partyRoleBonus(data, body, p)
+            reasons.addAll(partyReasons)
+            val pos = Matching.positionLabel(i, total, body)
+            options.add(
+                UnknownEventOption(
+                    index = i, title = b.title, position = pos,
+                    name = "$pos · ${b.title}",
+                    shortChoice = pos.split(" ")[0] + " " + b.title,
+                    effect = effectText.replace("\n", " / "),
+                    score = round1(base + bonus), baseScore = round1(base), partyBonus = bonus,
+                    reasons = reasons
+                )
+            )
+        }
+        val ranked = options.sortedWith(compareByDescending<UnknownEventOption> { it.score }.thenBy { it.index })
+        val top = ranked[0]
+        val tied = ranked.size > 1 && ranked[1].score == top.score
+        val pick = if (tied || top.score <= 0.0) null else top
+        val lines = ArrayList<String>()
+        lines.add("[이벤트 DB에 없는 이벤트] 이 화면은 CZN 길잡이 이벤트 DB에 없어. 이벤트 보상·이름은 지어내지 않고, 화면에 적힌 선택지 문구만으로 비교했어.")
+        lines.add("")
+        for ((rankI, c) in ranked.withIndex()) {
+            val mark = if (pick === c) "★ 1순위 " else "${rankI + 1}. "
+            lines.add("$mark${c.name} (점수 ${fmt(c.score)})")
+            lines.add("     선택지 문구: ${c.effect}")
+            for (r in c.reasons) lines.add("     - $r")
+        }
+        lines.add("")
+        lines.add("※ 등급·이벤트 데이터가 없는 화면이라 효과 문구 기준 비교야. 절대값이 아니야.")
+        val headline: String
+        val summary: String
+        if (pick != null) {
+            headline = "이벤트 DB에 없는 이벤트 · ${pick.shortChoice} 추천"
+            summary = if (pick.reasons.isNotEmpty()) pick.reasons.take(2).joinToString(" · ") else "효과 문구 기준 비교"
+        } else if (tied) {
+            val names = ranked.filter { it.score == top.score }.joinToString(", ") { it.name }
+            headline = "이벤트 DB에 없는 이벤트 — 1순위 동률"
+            summary = "$names 점수가 같아 파티·체력 상황을 보고 골라줘."
+        } else {
+            headline = "이벤트 DB에 없는 이벤트 — 1순위 판정 보류 (미확인)"
+            summary = "선택지 문구 점수가 전부 낮거나 비용이라 권할 수 없어."
+        }
+        return UnknownEventAdvice(
+            options = ranked, pick = pick, headline = headline, summary = summary,
+            lines = lines, party = p
         )
     }
 
@@ -798,13 +962,37 @@ object Advisor {
     ): Advice {
         val p = party.filter { it in data.jobOf }.distinct().take(3)
         val rank = Matching.rankChoices(text, data, owned, targets, p)
-        val epiphany = epiphanyAdvice(text, p, data)
+        // v1.1.2: 카드 제거·복제 화면 자동 인식.
+        //  - 헤더가 분명한 화면(`제거할 카드` / `복제할 카드`)은 번뜩임·이벤트·장비보다 우선한다.
+        //    (카드 그리드 화면은 ` / ` 같은 글자 때문에 번뜩임 3선택으로 오인되기 쉽다.)
+        //  - 사건 선택지에도 나오는 약한 표현(`1장 제거`·`정화를 요구`·`1장 복제`)은
+        //    번뜩임·이벤트·장비·DB밖 이벤트 화면이 하나도 없을 때만 제거·복제 화면으로 본다.
+        val screen = RemovalCopy.screenDetection(text)
+        val strongScreen = screen == "copy" || screen == "removal"
+        val epiphany = if (strongScreen) null else epiphanyAdvice(text, p, data)
         val event = eventAdviceFromText(text, p, data)
         val gearNames = findGearNames(text, data)
         var gear: GearAdvice? = null
         if (gearNames.isNotEmpty()) {
             val main = gearNames.maxByOrNull { it.length }!!
             gear = gearAdvice(main, p, data).copy(others = gearNames.filter { it != main })
+        }
+
+        var removal: RemovalCopy.RemovalAdvice? = null
+        var copy: RemovalCopy.CopyAdvice? = null
+        var eventUnknown: UnknownEventAdvice? = null
+        // 이벤트 이름 퍼지 매칭을 막았으므로, DB에 없는 이벤트 화면은 선택지 문구로 비교한다.
+        if (epiphany == null && event == null && screen != "copy" && screen != "removal") {
+            eventUnknown = unknownEventAdvice(text, p, data)
+        }
+        if (epiphany == null) {
+            val eventOrGear = event != null || gear != null || eventUnknown != null
+            if (screen == "copy" || (screen == "copy_weak" && !eventOrGear)) {
+                copy = RemovalCopy.copyAdvice(text, p, data)
+            }
+            if (screen == "removal" || (screen == "removal_weak" && !eventOrGear)) {
+                removal = RemovalCopy.removalAdvice(text, p, data)
+            }
         }
 
         val lines = ArrayList<String>()
@@ -814,6 +1002,16 @@ object Advisor {
         // 이벤트 이름·선택지 없이 보상 '장비 이름'만 잡힌 경우엔 장비(누구 줄지)가 우선이다.
         val eventPrimary = event != null && !(gear != null && event.matchedBy.startsWith("보상 장비"))
         when {
+            copy != null -> {
+                primary = "copy"
+                headline = copy.headline
+                summary = copy.summary
+            }
+            removal != null -> {
+                primary = "removal"
+                headline = removal.headline
+                summary = removal.summary
+            }
             epiphany != null -> {
                 primary = "epiphany"
                 headline = epiphany.headline
@@ -839,6 +1037,11 @@ object Advisor {
                 headline = event.headline
                 summary = "이벤트 보상 정보"
             }
+            eventUnknown != null -> {
+                primary = "event_unknown"
+                headline = eventUnknown.headline
+                summary = eventUnknown.summary
+            }
             rank.pick != null -> {
                 primary = "rank"
                 headline = "1순위: ${rank.pick!!.name} (${rank.pick!!.kind})"
@@ -852,14 +1055,20 @@ object Advisor {
         }
 
         when (primary) {
+            "copy" -> lines.addAll(copy!!.lines)
+            "removal" -> lines.addAll(removal!!.lines)
             "epiphany" -> lines.addAll(epiphany!!.lines)
             "event" -> lines.addAll(event!!.lines)
             "gear" -> lines.addAll(gear!!.lines)
+            "event_unknown" -> lines.addAll(eventUnknown!!.lines)
         }
-        if (primary in listOf("epiphany", "event", "gear")) lines.add("")
+        if (primary in listOf("copy", "removal", "epiphany", "event", "gear", "event_unknown")) lines.add("")
+        if (copy != null && primary != "copy") { lines.addAll(copy.lines); lines.add("") }
+        if (removal != null && primary != "removal") { lines.addAll(removal.lines); lines.add("") }
         if (epiphany != null && primary != "epiphany") { lines.addAll(epiphany.lines); lines.add("") }
         if (event != null && primary != "event") { lines.addAll(event.lines); lines.add("") }
         if (gear != null && primary != "gear") { lines.addAll(gear.lines); lines.add("") }
+        if (eventUnknown != null && primary != "event_unknown") { lines.addAll(eventUnknown.lines); lines.add("") }
 
         if (primary == "rank" || primary == "none") {
             lines.add("[선택지 순위]")
@@ -869,13 +1078,14 @@ object Advisor {
                 lines.add("$mark${choice.name} (${choice.kind}, 점수 ${choice.score})")
                 for (reason in choice.reasons) lines.add("   - $reason")
             }
-        } else if (rank.choices.isNotEmpty()) {
+        } else if (rank.choices.isNotEmpty() && primary != "event_unknown") {
             lines.add("[선택지 문구 기본 비교 (참고)]")
             for ((i, choice) in rank.choices.withIndex()) {
                 lines.add("${i + 1}. ${choice.name} (${choice.kind}, 점수 ${choice.score})")
             }
         }
-        return Advice(primary, headline, summary, lines, rank, epiphany, event, gear, p)
+        return Advice(primary, headline, summary, lines, rank, epiphany, event, gear, p,
+            removal = removal, copy = copy, eventUnknown = eventUnknown, screen = screen)
     }
 
     // ------------------------------------------------------------ 빠른 검색

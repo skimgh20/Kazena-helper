@@ -57,7 +57,7 @@ class ChaosGuideTest {
     fun specialNotesForFourKeyCombatantsAreExact() {
         val expected = mapOf(
             "메이린" to Pair(
-                "화룡경천·기본 방어 제거",
+                "화룡호신(기본 방어) 1순위 제거 · 화룡경천(여유 시) · 일격 2장 유지",
                 "공방일체 II·승룡각 V·화룡의 보석·향족의 정신 우선"
             ),
             "베로니카" to Pair(

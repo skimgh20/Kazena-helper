@@ -36,7 +36,7 @@ object ChaosGuide {
     /** 특수 메모: 카드 이름은 전부 combatant_cards[이름].cards 안에서 확인한 것만 쓴다. */
     private val SPECIAL: Map<String, Pair<String, String>> = mapOf(
         "메이린" to Pair(
-            "화룡경천·기본 방어 제거",
+            "화룡호신(기본 방어) 1순위 제거 · 화룡경천(여유 시) · 일격 2장 유지",
             "공방일체 II·승룡각 V·화룡의 보석·향족의 정신 우선"
         ),
         "베로니카" to Pair(
@@ -143,5 +143,57 @@ object ChaosGuide {
             return Guide(partyBased = false, notes = roleGeneral(), route = ROUTE_LINE)
         }
         return Guide(partyBased = true, notes = members.map { forMember(it, data) }, route = ROUTE_LINE)
+    }
+
+    // ---------- v1.1.2: 제거·복제 화면 조언(RemovalCopy.kt)이 함께 쓰는 규칙 ----------
+
+    /** 1순위로 지워야 하는 저주·몬스터·덱 막는 카드 (2026-12-30 카오스 제거 우선 확인). */
+    val BLOAT_CARDS: List<String> = listOf("울브즈 베인")
+
+    /** game_data 카드 목록에 없는 스타터/기본 방어 — 소유 전투원만 확인된 것. */
+    val EXTRA_STARTER: Map<String, String> = mapOf("화룡호신" to "메이린")
+
+    /** 내 파티 제거 우선순위: 전투원 -> (카드, 단계). 1=1순위, 2=그 밖의 제거, 3=포인트 여유 시. */
+    val REMOVE_PRIORITY: Map<String, List<Pair<String, Int>>> = mapOf(
+        "메이린" to listOf("화룡호신" to 1, "화룡경천" to 3),
+        "베로니카" to listOf(
+            "속사탄" to 1, "금선화의 환상" to 1,
+            "결심의 펜던트" to 2, "폭격 준비" to 2
+        ),
+        "레이" to emptyList(),
+        "미카" to listOf(
+            "물의 화살" to 1, "물의 보호막" to 1,
+            "파도의 가호" to 2, "소용돌이" to 2
+        )
+    )
+
+    /** 절대 유지(제거 금지) — 핵심 키트. */
+    val KEEP_CARDS: Map<String, List<String>> = mapOf(
+        "메이린" to listOf("일격", "공방일체", "승룡각", "화룡의 보석", "향족의 정신"),
+        "베로니카" to listOf("숨돌리기", "코왈스키 경", "발사 준비"),
+        "레이" to listOf("간식 시간", "공명하는 어둠", "암흑 응집", "어둠의 참격"),
+        "미카" to listOf("물의 근원", "범람", "작전 분석")
+    )
+
+    /** 내 파티 복제 우선순위: 전투원 -> [카드, ...] (앞이 우선). */
+    val COPY_PRIORITY: Map<String, List<String>> = mapOf(
+        "메이린" to listOf("공방일체", "승룡각", "화룡의 보석", "향족의 정신"),
+        "베로니카" to listOf("숨돌리기", "코왈스키 경"),
+        "레이" to listOf("간식 시간"),
+        "미카" to listOf("물의 근원")
+    )
+    val COPY_PRIORITY_WEIGHTS: List<Double> = listOf(90.0, 76.0, 66.0, 60.0)
+
+    /** 화면에서 카드 이름으로 인식해야 하는 추가 이름(카드 목록에 없는 것들). */
+    val EXTRA_CARD_NAMES: List<String> = listOf("울브즈 베인", "화룡호신")
+
+    /** 번뜩임 번호 1~5 → 로마숫자(I~V). 게임 표기(공방일체 II 등)와 맞춘다. */
+    fun roman(n: Int): String = when (n) {
+        1 -> "I"
+        2 -> "II"
+        3 -> "III"
+        4 -> "IV"
+        5 -> "V"
+        else -> n.toString()
     }
 }
