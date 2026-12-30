@@ -190,6 +190,29 @@ def _card_choice(match, card_info, targets=()):
 
 CHOICE_SEPARATOR = "---선택지---"
 
+# ---------- v0.5.5: 저주·상태이상 카드 페널티, 장비 보상 문구 보강 ----------
+# 2026-12-30 카오스 '운명 선택' 실제 화면(탐구/도벽/공전)을 기존 규칙이 오판했다.
+#  - '저주 카드 빈혈을 1장\n획득합니다.'는 줄바꿈 때문에 저주 페널티(−40)가 빠졌다.
+#  - '상태이상 카드\n과부하를 1장 생성합니다.'는 페널티 규칙이 없어 오히려 생성 +8 이득으로 봤다.
+#  - '무작위 희귀 장비를 2개\n획득합니다.'는 점수 규칙이 아예 없었고,
+#    '기본 카드를 1장까지\n선택하여 제거합니다.'도 제거 +16을 못 받았다.
+_CREATE_RULE_PATTERN = r"생성"
+# 일반 장비 획득 문구: '장비 획득', '장비 [이름] 획득', '장비를 2개\n획득'처럼
+# 조사·개수가 끼는 형태까지 받는다.
+_GEAR_ACQUIRE_PATTERN = (
+    r"희귀\s*[~\-–]\s*전설[^.\n]{0,10}장비|장비[를을]?\s*\d*\s*개?\s*획득|장비\s*\["
+)
+_STATUS_CARD_PATTERN = r"상태이상\s*카드[^.]{0,24}?(?:생성|획득|추가|받)"
+_CURSE_CARD_PATTERN = (
+    r"저주\s*카드[^.]{0,30}?(?:획득|추가|강제|생성|받)|저주\s*카드[^\n]{0,12}?\d+\s*장"
+)
+_STATUS_CARD_RE = re.compile(_STATUS_CARD_PATTERN)
+_RARE_GEAR_RE = re.compile(r"(?<![-~–])희귀\s*장비")
+_LEGENDARY_GEAR_RE = re.compile(r"(?<![-~–])전설\s*장비")
+_RARE_GEAR_COUNT_RE = re.compile(r"희귀\s*장비[를을]?\s*(\d+)\s*개")
+_RARE_GEAR_POINTS = 12
+_RARE_GEAR_CAP = 3
+
 # 운명·장비·이벤트처럼 이름 데이터가 없는 선택지는 효과 문구로 비교한다.
 # 점수는 문구에 적힌 효과의 상대 비교용이며, 카드 자체 등급 데이터가 아니다.
 _EFFECT_RULES = [
@@ -200,7 +223,7 @@ _EFFECT_RULES = [
     (r"(운명|카드|갈래)\s*\d+\s*(개|장|갈래)?\s*중\s*1\s*(개|장|갈래)?\s*(선택|획득)?", 30, "여러 개 중 1개 고르는 선택권"),
     (r"희귀\s*운명", 25, "희귀 운명 획득"),
     (r"전설\s*(장비|카드|운명)", 25, "전설 등급 보상"),
-    (r"희귀\s*[~\-–]\s*전설[^.\n]{0,10}장비|장비\s*(획득|얻)|장비\s*\[", 30, "장비 획득"),
+    (_GEAR_ACQUIRE_PATTERN, 30, "장비 획득"),
     (r"신\s*번뜩임", 65, "신 번뜩임 부여 (희귀)"),
     (r"세이크리드\s*번뜩임", 55, "세이크리드 번뜩임 부여 (희귀)"),
     (r"(?<!신\s)(?<!세이크리드\s)번뜩임\s*(부여|획득)?", 25, "번뜩임 부여"),
@@ -220,10 +243,11 @@ _EFFECT_RULES = [
     # 무작위 카드에 붙어 원하는 카드에 안 갈 때만 깎는다.
     (r"무작위[^.\n]{0,14}카드[^.\n]{0,24}(피해|증가|강화)", -20,
      "무작위 카드에 붙어 원하는 곳에 안 감"),
-    (r"저주\s*카드[^.\n]{0,12}(획득|추가|강제)|저주\s*카드\s*\d*\s*장", -40, "저주 카드 강제 획득"),
+    (_CURSE_CARD_PATTERN, -40, "저주 카드 강제 획득"),
+    (_STATUS_CARD_PATTERN, -25, "상태이상 카드 생성 페널티"),
     (r"카드\s*\d*\s*장\s*복제|선택\s*카드\s*복제", 10, "카드 복제 (덱이 불어남)"),
     (r"선택\s*카드\s*제거|카드\s*제거", 16, "카드 제거 (덱 압축)"),
-    (r"생성", 8, "카드 생성 효과"),
+    (_CREATE_RULE_PATTERN, 8, "카드 생성 효과"),
     (r"드로우|카드[를을]?\s*\d*\s*장\s*(뽑|드로우)", 20, "드로우 효과"),
     (r"(AP|행동력)[이가은는]?\s*\d*\s*(획득|회복|증가|얻)", 25, "행동력(AP) 이득"),
     (r"에고\s*포인트", 15, "에고 포인트 이득"),
@@ -235,7 +259,9 @@ _EFFECT_RULES = [
 _NUMERIC_RULES = [
     (r"사기\s*(\d+)(?!\s*감소)", 13, 4, "사기 {} 이득"),
     (r"결의\s*(\d+)(?!\s*감소)", 9, 4, "결의 {} 이득"),
-    (r"카드\s*(\d+)\s*장\s*제거", 16, 3, "카드 {}장 제거 (덱 압축)"),
+    # v0.5.5: '카드를 1장까지\n선택하여 제거'처럼 조사·'까지'·'선택하여'가 끼는 형태도 잡는다.
+    (r"카드[를을]?\s*(\d+)\s*장(?:까지)?\s*(?:선택하여\s*|선택\s*)?제거", 16, 3,
+     "카드 {}장 제거 (덱 압축)"),
     (r"피해\s*감소\s*(\d+)", 4, 4, "피해 감소 {}"),
     (r"스트레스\s*(\d+)\s*증가", -6, 10, "스트레스 {} 증가"),
     # v0.5.3: 체력 감소는 실제 비용이다(예: `체력 10% 감소, 이벤트 발생` 선택지).
@@ -411,11 +437,27 @@ def _effect_choice(segment, index, total=3):
     score = 0
     reasons = []
     matched = False
+    status_card = bool(_STATUS_CARD_RE.search(text))
+    rare_gear = bool(_RARE_GEAR_RE.search(text))
+    legendary_gear = bool(_LEGENDARY_GEAR_RE.search(text))
     for pattern, points, reason in _EFFECT_RULES:
+        # 상태이상 카드 생성은 페널티 규칙이 따로 맡는다. 일반 '생성' +8을 겹쳐 주지 않는다.
+        if status_card and pattern == _CREATE_RULE_PATTERN:
+            continue
+        # 희귀·전설 장비는 등급별 규칙이 맡는다. 일반 '장비 획득' +30을 겹쳐 주지 않는다.
+        if (rare_gear or legendary_gear) and pattern == _GEAR_ACQUIRE_PATTERN:
+            continue
         if re.search(pattern, text):
             score += points
             reasons.append(reason)
             matched = True
+    # 희귀 장비 N개 획득 — 개수에 비례(상한 3개). '희귀-전설 장비' 범위 표기는 여기 해당 안 함.
+    if rare_gear:
+        m = _RARE_GEAR_COUNT_RE.search(text)
+        count = min(int(m.group(1)), _RARE_GEAR_CAP) if m else 1
+        score += _RARE_GEAR_POINTS * count
+        reasons.append(f"희귀 장비 {count}개 획득")
+        matched = True
     for pattern, per_point, cap, reason in _NUMERIC_RULES:
         m = re.search(pattern, text)
         if m:

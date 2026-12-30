@@ -29,7 +29,7 @@ def _kstr(s):
 
 class GuideLibraryDataTest(unittest.TestCase):
     def test_version_bumped(self):
-        self.assertEqual(__version__, "0.5.4")
+        self.assertEqual(__version__, "0.5.5")
 
     def test_twelve_links_in_five_categories(self):
         guides = guide_library.GUIDES

@@ -232,6 +232,27 @@ object Matching {
 
     const val CHOICE_SEPARATOR = "---선택지---"
 
+    // ---------- v1.1.4: 저주·상태이상 카드 페널티, 장비 보상 문구 보강 ----------
+    // 2026-12-30 카오스 '운명 선택' 실제 화면(탐구/도벽/공전)을 기존 규칙이 오판했다.
+    //  - '저주 카드 빈혈을 1장\n획득합니다.'는 줄바꿈 때문에 저주 페널티(−40)가 빠졌다.
+    //  - '상태이상 카드\n과부하를 1장 생성합니다.'는 페널티 규칙이 없어 오히려 생성 +8 이득으로 봤다.
+    //  - '무작위 희귀 장비를 2개\n획득합니다.'는 점수 규칙이 아예 없었고,
+    //    '기본 카드를 1장까지\n선택하여 제거합니다.'도 제거 +16을 못 받았다.
+    private const val CREATE_RULE_PATTERN = "생성"
+    // 일반 장비 획득 문구: '장비 획득', '장비 [이름] 획득', '장비를 2개\n획득'처럼
+    // 조사·개수가 끼는 형태까지 받는다.
+    private const val GEAR_ACQUIRE_PATTERN =
+        "희귀\\s*[~\\-–]\\s*전설[^.\\n]{0,10}장비|장비[를을]?\\s*\\d*\\s*개?\\s*획득|장비\\s*\\["
+    private const val STATUS_CARD_PATTERN = "상태이상\\s*카드[^.]{0,24}?(?:생성|획득|추가|받)"
+    private const val CURSE_CARD_PATTERN =
+        "저주\\s*카드[^.]{0,30}?(?:획득|추가|강제|생성|받)|저주\\s*카드[^\\n]{0,12}?\\d+\\s*장"
+    private val STATUS_CARD_RE = Regex(STATUS_CARD_PATTERN)
+    private val RARE_GEAR_RE = Regex("(?<![-~–])희귀\\s*장비")
+    private val LEGENDARY_GEAR_RE = Regex("(?<![-~–])전설\\s*장비")
+    private val RARE_GEAR_COUNT_RE = Regex("희귀\\s*장비[를을]?\\s*(\\d+)\\s*개")
+    private const val RARE_GEAR_POINTS = 12
+    private const val RARE_GEAR_CAP = 3
+
     // 운명·장비·이벤트처럼 이름 데이터가 없는 선택지는 효과 문구로 비교한다.
     // 점수는 문구에 적힌 효과의 상대 비교용이며, 카드 자체 등급 데이터가 아니다.
     private data class EffectRule(val pattern: Regex, val points: Int, val reason: String)
@@ -243,7 +264,7 @@ object Matching {
         EffectRule(Regex("(운명|카드|갈래)\\s*\\d+\\s*(개|장|갈래)?\\s*중\\s*1\\s*(개|장|갈래)?\\s*(선택|획득)?"), 30, "여러 개 중 1개 고르는 선택권"),
         EffectRule(Regex("희귀\\s*운명"), 25, "희귀 운명 획득"),
         EffectRule(Regex("전설\\s*(장비|카드|운명)"), 25, "전설 등급 보상"),
-        EffectRule(Regex("희귀\\s*[~\\-–]\\s*전설[^.\\n]{0,10}장비|장비\\s*(획득|얻)|장비\\s*\\["), 30, "장비 획득"),
+        EffectRule(Regex(GEAR_ACQUIRE_PATTERN), 30, "장비 획득"),
         EffectRule(Regex("신\\s*번뜩임"), 65, "신 번뜩임 부여 (희귀)"),
         EffectRule(Regex("세이크리드\\s*번뜩임"), 55, "세이크리드 번뜩임 부여 (희귀)"),
         EffectRule(Regex("(?<!신\\s)(?<!세이크리드\\s)번뜩임\\s*(부여|획득)?"), 25, "번뜩임 부여"),
@@ -262,10 +283,11 @@ object Matching {
         // 무작위 보상 자체(장비·운명 선택)는 페널티가 아니다. 버프가
         // 무작위 카드에 붙어 원하는 카드에 안 갈 때만 깎는다.
         EffectRule(Regex("무작위[^.\\n]{0,14}카드[^.\\n]{0,24}(피해|증가|강화)"), -20, "무작위 카드에 붙어 원하는 곳에 안 감"),
-        EffectRule(Regex("저주\\s*카드[^.\\n]{0,12}(획득|추가|강제)|저주\\s*카드\\s*\\d*\\s*장"), -40, "저주 카드 강제 획득"),
+        EffectRule(Regex(CURSE_CARD_PATTERN), -40, "저주 카드 강제 획득"),
+        EffectRule(Regex(STATUS_CARD_PATTERN), -25, "상태이상 카드 생성 페널티"),
         EffectRule(Regex("카드\\s*\\d*\\s*장\\s*복제|선택\\s*카드\\s*복제"), 10, "카드 복제 (덱이 불어남)"),
         EffectRule(Regex("선택\\s*카드\\s*제거|카드\\s*제거"), 16, "카드 제거 (덱 압축)"),
-        EffectRule(Regex("생성"), 8, "카드 생성 효과"),
+        EffectRule(Regex(CREATE_RULE_PATTERN), 8, "카드 생성 효과"),
         EffectRule(Regex("드로우|카드[를을]?\\s*\\d*\\s*장\\s*(뽑|드로우)"), 20, "드로우 효과"),
         EffectRule(Regex("(AP|행동력)[이가은는]?\\s*\\d*\\s*(획득|회복|증가|얻)"), 25, "행동력(AP) 이득"),
         EffectRule(Regex("에고\\s*포인트"), 15, "에고 포인트 이득"),
@@ -280,7 +302,8 @@ object Matching {
     private val NUMERIC_RULES = listOf(
         NumericRule(Regex("사기\\s*(\\d+)(?!\\s*감소)"), 13, 4, "사기 %s 이득"),
         NumericRule(Regex("결의\\s*(\\d+)(?!\\s*감소)"), 9, 4, "결의 %s 이득"),
-        NumericRule(Regex("카드\\s*(\\d+)\\s*장\\s*제거"), 16, 3, "카드 %s장 제거 (덱 압축)"),
+        // v1.1.4: '카드를 1장까지\n선택하여 제거'처럼 조사·'까지'·'선택하여'가 끼는 형태도 잡는다.
+        NumericRule(Regex("카드[를을]?\\s*(\\d+)\\s*장(?:까지)?\\s*(?:선택하여\\s*|선택\\s*)?제거"), 16, 3, "카드 %s장 제거 (덱 압축)"),
         NumericRule(Regex("피해\\s*감소\\s*(\\d+)"), 4, 4, "피해 감소 %s"),
         NumericRule(Regex("스트레스\\s*(\\d+)\\s*증가"), -6, 10, "스트레스 %s 증가"),
         // v1.1.2: 체력 감소는 실제 비용이다(예: `체력 10% 감소, 이벤트 발생` 선택지).
@@ -441,12 +464,27 @@ object Matching {
         var score = 0.0
         val reasons = ArrayList<String>()
         var matched = false
+        val statusCard = STATUS_CARD_RE.containsMatchIn(segment)
+        val rareGear = RARE_GEAR_RE.containsMatchIn(segment)
+        val legendaryGear = LEGENDARY_GEAR_RE.containsMatchIn(segment)
         for (rule in EFFECT_RULES) {
+            // 상태이상 카드 생성은 페널티 규칙이 따로 맡는다. 일반 '생성' +8을 겹쳐 주지 않는다.
+            if (statusCard && rule.pattern.pattern == CREATE_RULE_PATTERN) continue
+            // 희귀·전설 장비는 등급별 규칙이 맡는다. 일반 '장비 획득' +30을 겹쳐 주지 않는다.
+            if ((rareGear || legendaryGear) && rule.pattern.pattern == GEAR_ACQUIRE_PATTERN) continue
             if (rule.pattern.containsMatchIn(segment)) {
                 score += rule.points
                 reasons.add(rule.reason)
                 matched = true
             }
+        }
+        // 희귀 장비 N개 획득 — 개수에 비례(상한 3개). '희귀-전설 장비' 범위 표기는 여기 해당 안 함.
+        if (rareGear) {
+            val count = RARE_GEAR_COUNT_RE.find(segment)?.groupValues?.get(1)?.toIntOrNull()
+                ?.let { minOf(it, RARE_GEAR_CAP) } ?: 1
+            score += RARE_GEAR_POINTS * count
+            reasons.add("희귀 장비 ${count}개 획득")
+            matched = true
         }
         for (rule in NUMERIC_RULES) {
             val m = rule.pattern.find(segment)
