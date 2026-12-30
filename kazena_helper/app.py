@@ -11,10 +11,11 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
+import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
-from . import (__version__, advisor, capture, cards, chaos_guide, data, imaging, logic,
-               matching, ocr, remote_data, schedule, storage, updater)
+from . import (__version__, advisor, capture, cards, chaos_guide, data, guide_library, imaging,
+               logic, matching, ocr, remote_data, schedule, storage, updater)
 
 FONT = ("맑은 고딕", 10)
 FONT_BOLD = ("맑은 고딕", 10, "bold")
@@ -287,53 +288,300 @@ class KazenaHelper(tk.Tk):
         widget.insert("1.0", "\n".join(lines))
         widget.configure(state="disabled")
 
-    # ---------- 가이드 ----------
+    # ---------- 가이드 (v0.5.4: 카테고리 목록 + 카드형 상세 패널) ----------
     def _build_guide_tab(self, notebook):
-        text = self._text_tab(notebook, "📖 가이드")
-        lines = ["[티어] 2026-12 갤러리 종합 (공식 아님, 사용자 평가)", ""]
+        frame = ttk.Frame(notebook)
+        notebook.add(frame, text="📖 가이드")
+        self.guide_tab = frame
+        paned = ttk.Panedwindow(frame, orient="horizontal")
+        paned.pack(fill="both", expand=True)
+
+        # 왼쪽: 카테고리·가이드 목록 (게시글 번호 없이 한글 제목만)
+        left = ttk.Frame(paned, width=220)
+        paned.add(left, weight=0)
+        ttk.Label(left, text="공략 가이드", font=("맑은 고딕", 12, "bold")
+                  ).pack(anchor="w", padx=10, pady=(10, 2))
+        ttk.Label(
+            left, text="카테고리에서 가이드를 고르면\n오른쪽에 핵심만 정리해 보여줘.",
+            font=("맑은 고딕", 9), foreground="#666666", justify="left"
+        ).pack(anchor="w", padx=10, pady=(0, 6))
+        ttk.Button(
+            left, text="CZN 통합 정보글 열기",
+            command=lambda: self._open_url(guide_library.INDEX_URL),
+        ).pack(fill="x", padx=10, pady=(0, 8))
+
+        tree_wrap = ttk.Frame(left)
+        tree_wrap.pack(fill="both", expand=True, padx=(8, 4), pady=(0, 8))
+        style = ttk.Style(self)
+        style.configure("Guide.Treeview", font=("맑은 고딕", 10), rowheight=30)
+        tree = ttk.Treeview(
+            tree_wrap, show="tree", selectmode="browse", style="Guide.Treeview"
+        )
+        tree_scroll = ttk.Scrollbar(tree_wrap, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=tree_scroll.set)
+        tree.pack(side="left", fill="both", expand=True)
+        tree_scroll.pack(side="right", fill="y")
+        self.guide_tree = tree
+
+        tree.insert("", "end", iid="cat:basic", text="기본 가이드", open=True)
+        tree.insert("cat:basic", "end", iid="item:basic", text="티어·조합·내 파티 제거")
+        for cat in guide_library.CATEGORIES:
+            cat_iid = f"cat:{cat}"
+            tree.insert("", "end", iid=cat_iid, text=cat, open=True)
+            for guide in guide_library.by_category(cat):
+                tree.insert(cat_iid, "end", iid=f"item:{guide['id']}", text=guide["title"])
+
+        # 오른쪽: 카드형 상세 패널 (스크롤)
+        right = ttk.Frame(paned)
+        paned.add(right, weight=1)
+        canvas = tk.Canvas(right, highlightthickness=0, background="#ffffff")
+        vscroll = ttk.Scrollbar(right, orient="vertical", command=canvas.yview)
+        inner = tk.Frame(canvas, background="#ffffff")
+        window_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+        canvas.configure(yscrollcommand=vscroll.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        vscroll.pack(side="right", fill="y")
+        self.guide_detail_canvas = canvas
+        self.guide_detail_inner = inner
+        self._guide_wrap_labels = []
+
+        inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+
+        def _resize(event):
+            canvas.itemconfigure(window_id, width=event.width)
+            for lbl, margin in list(self._guide_wrap_labels):
+                try:
+                    lbl.configure(wraplength=max(220, event.width - margin))
+                except tk.TclError:
+                    pass
+
+        canvas.bind("<Configure>", _resize)
+
+        def _on_wheel(event):
+            if not event.delta:
+                return
+            try:
+                if self.notebook.index("current") != self.notebook.index(self.guide_tab):
+                    return
+            except Exception:
+                return
+            canvas.yview_scroll(int(-event.delta / 120), "units")
+
+        self._guide_on_wheel = _on_wheel
+
+        # 기본 선택: 실전압축 올인원 가이드 (이벤트 바인딩 전에 바로 그려 둔다)
+        tree.selection_set("item:188438174")
+        tree.see("item:188438174")
+        self._show_guide_item("188438174")
+        tree.bind("<<TreeviewSelect>>", self._on_guide_select)
+
+    def _open_url(self, url):
+        """기본 브라우저로 링크 열기. 주소는 버튼 동작에만 쓰고 화면에는 적지 않는다."""
+        try:
+            webbrowser.open(url, new=2)
+        except Exception:
+            pass
+
+    def _guide_bind_wheel(self, widget):
+        """상세 패널 위에서 마우스 휠로 스크롤되게 모든 자식 위젯에 바인딩한다."""
+        canvas = self.guide_detail_canvas
+        widget.bind("<MouseWheel>", self._guide_on_wheel, add="+")
+        widget.bind(
+            "<Button-4>",
+            lambda _e: canvas.yview_scroll(-3, "units"), add="+")
+        widget.bind(
+            "<Button-5>",
+            lambda _e: canvas.yview_scroll(3, "units"), add="+")
+        for child in widget.winfo_children():
+            self._guide_bind_wheel(child)
+
+    def _guide_clear_detail(self):
+        for child in self.guide_detail_inner.winfo_children():
+            child.destroy()
+        self._guide_wrap_labels = []
+
+    def _guide_wrap_label(self, parent, text, margin=64, **kwargs):
+        width = max(220, self.guide_detail_canvas.winfo_width() - margin)
+        label = tk.Label(parent, text=text, anchor="w", justify="left",
+                         wraplength=width, **kwargs)
+        self._guide_wrap_labels.append((label, margin))
+        return label
+
+    def _render_guide_header(self, title, category, status_label, status_kind,
+                             meta, summary):
+        inner = self.guide_detail_inner
+        self._guide_wrap_label(
+            inner, title, font=("맑은 고딕", 14, "bold"),
+            bg="#ffffff", fg="#111827"
+        ).pack(fill="x", padx=20, pady=(18, 6))
+
+        badge_row = tk.Frame(inner, bg="#ffffff")
+        badge_row.pack(fill="x", padx=20, pady=(0, 4))
+        tk.Label(badge_row, text=category, font=("맑은 고딕", 9, "bold"),
+                 fg="#1f5fbf", bg="#e8f0fe", padx=8, pady=3).pack(side="left")
+        if status_label:
+            fg, bg = {
+                "body": ("#1a7f37", "#e6f4ea"),
+                "partial": ("#9a6700", "#fff4e5"),
+                "link_only": ("#b42318", "#fdecec"),
+            }.get(status_kind, ("#374151", "#eef0f3"))
+            tk.Label(badge_row, text=status_label, font=("맑은 고딕", 9, "bold"),
+                     fg=fg, bg=bg, padx=8, pady=3).pack(side="left", padx=(6, 0))
+
+        if meta:
+            self._guide_wrap_label(
+                inner, meta, font=("맑은 고딕", 9), bg="#ffffff", fg="#6b7280"
+            ).pack(fill="x", padx=20, pady=(4, 0))
+
+        if summary:
+            card = tk.Frame(inner, bg="#f3f6fb", highlightbackground="#d7e0ee",
+                            highlightthickness=1)
+            card.pack(fill="x", padx=20, pady=(12, 4))
+            tk.Label(card, text="한눈에", font=("맑은 고딕", 9, "bold"),
+                     bg="#f3f6fb", fg="#1f5fbf", anchor="w"
+                     ).pack(fill="x", padx=12, pady=(8, 2))
+            self._guide_wrap_label(
+                card, summary, margin=88, font=("맑은 고딕", 11, "bold"),
+                bg="#f3f6fb", fg="#172033"
+            ).pack(fill="x", padx=12, pady=(0, 10))
+
+    def _render_guide_sections(self, sections):
+        inner = self.guide_detail_inner
+        for sec in sections:
+            head = tk.Frame(inner, bg="#ffffff")
+            head.pack(fill="x", padx=20, pady=(16, 4))
+            tk.Frame(head, bg="#1f6feb", width=4, height=18).pack(side="left", padx=(0, 8))
+            self._guide_wrap_label(
+                head, sec["heading"], margin=96, font=("맑은 고딕", 12, "bold"),
+                bg="#ffffff", fg="#1f3f7a"
+            ).pack(side="left", fill="x", expand=True)
+            for item in sec.get("items", []):
+                row = tk.Frame(inner, bg="#ffffff")
+                row.pack(fill="x", padx=20, pady=(3, 0))
+                tk.Label(row, text="•", font=("맑은 고딕", 10, "bold"),
+                         bg="#ffffff", fg="#1f6feb"
+                         ).pack(side="left", anchor="n", padx=(4, 6))
+                self._guide_wrap_label(
+                    row, item, margin=100, font=("맑은 고딕", 10),
+                    bg="#ffffff", fg="#1f2937"
+                ).pack(side="left", fill="x", expand=True)
+
+    def _render_guide_note(self, note):
+        card = tk.Frame(self.guide_detail_inner, bg="#fff8e6",
+                        highlightbackground="#f0d58c", highlightthickness=1)
+        card.pack(fill="x", padx=20, pady=(14, 0))
+        tk.Label(card, text="참고", font=("맑은 고딕", 9, "bold"),
+                 bg="#fff8e6", fg="#9a6700", anchor="w"
+                 ).pack(fill="x", padx=12, pady=(8, 2))
+        self._guide_wrap_label(
+            card, note, margin=88, font=("맑은 고딕", 10),
+            bg="#fff8e6", fg="#5c4700"
+        ).pack(fill="x", padx=12, pady=(0, 10))
+
+    def _render_guide_footer(self, primary_url=None, extra_links=()):
+        foot = tk.Frame(self.guide_detail_inner, bg="#ffffff")
+        foot.pack(fill="x", padx=20, pady=(18, 20))
+        if primary_url:
+            ttk.Button(
+                foot, text="원문 열기",
+                command=lambda u=primary_url: self._open_url(u),
+            ).pack(anchor="w")
+        for label, url in extra_links:
+            ttk.Button(
+                foot, text=label,
+                command=lambda u=url: self._open_url(u),
+            ).pack(anchor="w", pady=(6, 0))
+
+    def _after_guide_render(self):
+        self.guide_detail_canvas.yview_moveto(0)
+        self.after_idle(lambda: self._guide_bind_wheel(self.guide_detail_inner))
+
+    def _on_guide_select(self, _event=None):
+        selection = self.guide_tree.selection()
+        if not selection:
+            return
+        iid = selection[0]
+        if iid == "item:basic":
+            self._show_guide_basic()
+        elif iid.startswith("item:"):
+            self._show_guide_item(iid.split(":", 1)[1])
+
+    def _show_guide_item(self, guide_id):
+        guide = guide_library.find(guide_id)
+        if guide is None:
+            return
+        self._current_guide_id = guide_id
+        self._guide_clear_detail()
+        self._render_guide_header(
+            guide["title"], guide["category"],
+            guide_library.STATUS_LABELS.get(guide["status"], ""), guide["status"],
+            f"{guide['author']} · {guide['updated']}", guide["summary"],
+        )
+        self._render_guide_sections(guide["sections"])
+        if guide.get("note"):
+            self._render_guide_note(guide["note"])
+        self._render_guide_footer(guide["url"], guide.get("links") or [])
+        self._after_guide_render()
+
+    def _show_guide_basic(self):
+        """기존 가이드 내용(티어·조합·메모·내 파티 제거/선택)을 같은 카드 형식으로."""
+        self._current_guide_id = "basic"
+        favorites = self.checklist.get("favorite_combatants", [])
+        guide = chaos_guide.for_favorites(favorites)
+
+        tier_items = []
         for tier in ("S+", "S", "A+"):
             names = [n for n, t in data.TIER.items() if t == tier]
-            lines.append(f"{tier}: " + ", ".join(names))
-        lines += [
-            "평가 대기: " + (", ".join(
-                n for n, note in data.NOTES.items() if "평가 대기" in note) or "없음"),
-            "그 외 전투원은 티어 미확인이라 표시 안 함",
-            "",
-            "[추천 조합]",
-        ]
+            tier_items.append(f"{tier}: " + ", ".join(names))
+        tier_items.append("평가 대기: " + (", ".join(
+            n for n, note in data.NOTES.items() if "평가 대기" in note) or "없음"))
+        tier_items.append("그 외 전투원은 티어 미확인이라 표시 안 함")
+
+        combo_items = []
         for combo in data.COMBOS:
             members = " + ".join(combo.get("members") or [])
             alternatives = combo.get("alternatives") or []
             if alternatives:
                 members += " + (" + "/".join(alternatives) + " 중 1명)"
-            lines.append(f"· {combo.get('name', '')}: {members}")
+            line = f"{combo.get('name', '')}: {members}"
             if combo.get("note"):
-                lines.append(f"   {combo['note']}")
-        lines += ["", "[전투원 메모]"]
-        for name, note in data.NOTES.items():
-            lines.append(f"· {name}: {note}")
-        lines += ["", "[미출시]"] + [f"· {n}" for n in data.UNRELEASED]
-        lines += ["", "[내 파티 제거·선택 공략]"]
-        favorites = self.checklist.get("favorite_combatants", [])
-        guide = chaos_guide.for_favorites(favorites)
+                line += f" — {combo['note']}"
+            combo_items.append(line)
+
+        note_items = [f"{name}: {note}" for name, note in data.NOTES.items()]
+        unreleased_items = [str(n) for n in data.UNRELEASED] or ["없음"]
+
+        party_items = []
         if not guide["party_based"]:
-            lines.append(chaos_guide.EMPTY_PARTY_HINT)
+            party_items.append(chaos_guide.EMPTY_PARTY_HINT)
         for note in guide["notes"][:chaos_guide.MAX_OVERLAY_MEMBERS]:
             if guide["party_based"]:
-                lines.append(f"· {note['name']} ({note['role']})")
-                lines.append(f"   제거: {note['remove']}")
-                lines.append(f"   선택: {note['pick']}")
+                party_items.append(
+                    f"{note['name']} ({note['role']}) — 제거: {note['remove']} / 선택: {note['pick']}")
             else:
-                lines.append(f"· {note['name']}: 제거 {note['remove']} / 선택 {note['pick']}")
-        lines.append(f"  동선: {guide['route']}")
-        lines += [
-            "",
-            "[미러링] 폰 화면을 PC에 띄우려면 scrcpy를 써. 📅 일정 탭에서 실행할 수 있어.",
-            "📷 인식 탭에서 미러링 창을 캡처해 선택지 중 1순위를 정해줄 수 있어.",
-            "",
-            data.DATA_SOURCE,
+                party_items.append(
+                    f"{note['name']} — 제거: {note['remove']} / 선택: {note['pick']}")
+        party_items.append(f"동선: {guide['route']}")
+        party_items.append(
+            "미러링: 일정 탭에서 scrcpy를 실행할 수 있어. 인식 탭에서 미러링 창을 캡처해 "
+            "선택지 중 1순위를 정해줄 수 있어.")
+
+        sections = [
+            {"heading": "티어 (2026-12 갤러리 종합 · 공식 아님)", "items": tier_items},
+            {"heading": "추천 조합", "items": combo_items},
+            {"heading": "전투원 메모", "items": note_items},
+            {"heading": "미출시", "items": unreleased_items},
+            {"heading": "내 파티 제거·선택 공략", "items": party_items},
         ]
-        self._fill_text(text, lines)
+        self._guide_clear_detail()
+        self._render_guide_header(
+            "티어·조합·내 파티 제거", "기본 가이드", None, "basic",
+            "체크 탭에서 즐겨찾기 파티를 바꾸면 제거·선택 공략이 바로 반영돼.",
+            "티어표·추천 조합·전투원 메모·내 파티 제거/선택·카오스 동선을 한눈에.",
+        )
+        self._render_guide_sections(sections)
+        self._render_guide_footer()
+        self._after_guide_render()
 
     # ---------- 보유 전투원 ----------
     def _build_owned_tab(self, notebook):

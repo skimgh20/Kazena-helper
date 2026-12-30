@@ -2,6 +2,7 @@ package com.skimgh.kazenahelper
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -22,6 +23,7 @@ import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -45,7 +47,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         /** 앱 시작 시 백그라운드 자동 동기화(하루 1회). 단위 테스트에서는 끈다. */
         var autoSyncEnabled: Boolean = true
-        const val VERSION_FALLBACK = "1.1.0"
+        const val VERSION_FALLBACK = "1.1.3"
         const val PREFS_AUTO_SYNC = "kazena_auto_sync"
         const val KEY_AUTO_SYNC_ENABLED = "enabled"
         const val KEY_AUTO_SYNC_LAST_DAY = "last_day"
@@ -84,6 +86,11 @@ class MainActivity : AppCompatActivity() {
     private var searchQuery = ""
     private var searchLines: List<String>? = null
     private var searchLoading = false
+
+    // 공략 가이드 모음 (v1.1.3) — 카테고리 선택·목록 홀더
+    private var guideCategory = "전체"
+    private var guideChipRow: LinearLayout? = null
+    private var guideListHolder: LinearLayout? = null
 
     // 지금 화면에 붙어 있는 하위 컨테이너(부분 갱신용)
     private var combatListHolder: LinearLayout? = null
@@ -295,6 +302,8 @@ class MainActivity : AppCompatActivity() {
         checklistCardHolder = null
         manualResultHolder = null
         searchResultHolder = null
+        guideChipRow = null
+        guideListHolder = null
         contentContainer.removeAllViews()
         val view: View = when (currentTab) {
             0 -> buildHomeTab()
@@ -401,6 +410,9 @@ class MainActivity : AppCompatActivity() {
 
         // 카오스 길 선택(동선 가이드)
         col.addView(buildChaosRouteCard().apply { layoutParams = marginParams(top = 12) })
+
+        // 공략 가이드 모음 (v1.1.3)
+        col.addView(buildGuideLibraryCard().apply { layoutParams = marginParams(top = 12) })
 
         // 수동 판정
         val manual = sectionCard(
@@ -591,6 +603,245 @@ class MainActivity : AppCompatActivity() {
             )
         )
         return card
+    }
+
+    // ---------------------------------------------------------------- 공략 가이드 모음 (v1.1.3)
+
+    /** 홈 탭: 카테고리 칩 + 가이드 목록. 항목을 누르면 상세 다이얼로그가 열린다. */
+    private fun buildGuideLibraryCard(): LinearLayout {
+        val card = sectionCard(
+            "공략 가이드 모음",
+            "카테고리를 고르고 가이드를 누르면 핵심만 골라 읽을 수 있어. 총 ${GuideLibrary.GUIDES.size}편."
+        )
+        card.tag = "home_guide_library_card"
+
+        val hsv = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = marginParams(top = 10)
+        }
+        val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        guideChipRow = chipRow
+        hsv.addView(chipRow)
+        card.addView(hsv)
+
+        val holder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        guideListHolder = holder
+        card.addView(holder)
+
+        val indexBtn = pillButton("CZN 통합 정보글 열기", Palette.SURFACE2, Palette.TEXT, Palette.BORDER, 12f) {
+            openUrl(GuideLibrary.INDEX_URL)
+        }
+        indexBtn.tag = "btn_guide_index"
+        indexBtn.layoutParams = marginParams(top = 10)
+        card.addView(indexBtn)
+
+        renderGuideLibrary()
+        return card
+    }
+
+    private fun renderGuideLibrary() {
+        val chipRow = guideChipRow ?: return
+        chipRow.removeAllViews()
+        for (label in listOf("전체") + GuideLibrary.CATEGORIES) {
+            val chip = toggleChip(label, label == guideCategory, "guide_cat_$label") {
+                if (guideCategory != label) {
+                    guideCategory = label
+                    renderGuideLibrary()
+                }
+            }
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            lp.rightMargin = dp(6)
+            chipRow.addView(chip, lp)
+        }
+
+        val holder = guideListHolder ?: return
+        holder.removeAllViews()
+        val guides = GuideLibrary.byCategory(guideCategory)
+        if (guideCategory == "전체") {
+            for (cat in GuideLibrary.CATEGORIES) {
+                val list = guides.filter { it.category == cat }
+                if (list.isEmpty()) continue
+                holder.addView(textView("$cat · ${list.size}편", 11.5f, Palette.MUTED, true).apply {
+                    layoutParams = marginParams(top = 12)
+                })
+                for (g in list) holder.addView(guideRowView(g))
+            }
+        } else {
+            for (g in guides) holder.addView(guideRowView(g))
+        }
+    }
+
+    private fun guideRowView(guide: GuideLibrary.Guide): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackground(roundedBg(Palette.SURFACE2, 12f, 1f, Palette.BORDER))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = marginParams(top = 8)
+            isClickable = true
+            isFocusable = true
+            tag = "guide_row_${guide.id}"
+            setOnClickListener { showGuideDialog(guide) }
+        }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        head.addView(textView(guide.title, 14f, Palette.TEXT, true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        if (guide.status != "body") {
+            head.addView(hspace(6))
+            val (fg, bg) = when (guide.status) {
+                "partial" -> Palette.GOLD to Palette.GOLD_DIM
+                else -> Palette.WARN to Palette.WARN_DIM
+            }
+            head.addView(badgeView(GuideLibrary.STATUS_LABELS[guide.status] ?: "", fg, bg, 10f))
+        }
+        row.addView(head)
+        row.addView(textView("${guide.category} · ${guide.summary}", 11.5f, Palette.MUTED).apply {
+            layoutParams = marginParams(top = 4)
+            setLineSpacing(0f, 1.2f)
+        })
+        return row
+    }
+
+    /** 가이드 상세: 큰 제목 → 배지 → 한눈에 요약 → 섹션 소제목·짧은 불릿 → 원문 열기 버튼. */
+    private fun showGuideDialog(guide: GuideLibrary.Guide) {
+        val scroll = ScrollView(this).apply { tag = "guide_dialog_scroll" }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(18), dp(20), dp(22))
+            setBackgroundColor(Palette.SURFACE)
+        }
+        scroll.addView(content)
+
+        content.addView(textView(guide.title, 18f, Palette.TEXT, true).apply {
+            tag = "guide_dialog_title"
+            setLineSpacing(0f, 1.15f)
+        })
+
+        val badgeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = marginParams(top = 8)
+        }
+        badgeRow.addView(badgeView(guide.category, Palette.TEAL, Palette.TEAL_DIM, 11f))
+        badgeRow.addView(hspace(6))
+        val (sfg, sbg) = when (guide.status) {
+            "partial" -> Palette.GOLD to Palette.GOLD_DIM
+            "link_only" -> Palette.WARN to Palette.WARN_DIM
+            else -> Palette.TEAL to Palette.TEAL_DIM
+        }
+        badgeRow.addView(badgeView(GuideLibrary.STATUS_LABELS[guide.status] ?: "", sfg, sbg, 11f))
+        content.addView(badgeRow)
+        content.addView(textView("${guide.author} · ${guide.updated}", 11.5f, Palette.MUTED).apply {
+            layoutParams = marginParams(top = 6)
+        })
+
+        val summaryCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackground(roundedBg(Palette.SURFACE2, 12f, 1f, Palette.BORDER))
+            setPadding(dp(12), dp(10), dp(12), dp(12))
+            layoutParams = marginParams(top = 12)
+        }
+        summaryCard.addView(textView("한눈에", 11f, Palette.TEAL, true))
+        summaryCard.addView(textView(guide.summary, 13.5f, Palette.TEXT, true).apply {
+            layoutParams = marginParams(top = 4)
+            setLineSpacing(0f, 1.25f)
+        })
+        content.addView(summaryCard)
+
+        for (sec in guide.sections) {
+            val headingRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = marginParams(top = 16)
+            }
+            headingRow.addView(View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(4), dp(18))
+                background = roundedBg(Palette.ACCENT, 2f)
+            })
+            headingRow.addView(hspace(8))
+            headingRow.addView(textView(sec.heading, 14.5f, Palette.TEXT, true))
+            content.addView(headingRow)
+            for (item in sec.items) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = marginParams(top = 6)
+                }
+                row.addView(textView("•", 13f, Palette.ACCENT, true).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        dp(14), LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                })
+                row.addView(textView(item, 13f, Palette.TEXT).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+                    )
+                    setLineSpacing(0f, 1.3f)
+                })
+                content.addView(row)
+            }
+        }
+
+        guide.note?.let { note ->
+            val noteCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackground(roundedBg(Palette.GOLD_DIM, 12f, 1f, Palette.GOLD))
+                setPadding(dp(12), dp(10), dp(12), dp(12))
+                layoutParams = marginParams(top = 14)
+            }
+            noteCard.addView(textView("참고", 11f, Palette.GOLD, true))
+            noteCard.addView(textView(note, 12.5f, Palette.TEXT).apply {
+                layoutParams = marginParams(top = 4)
+                setLineSpacing(0f, 1.25f)
+            })
+            content.addView(noteCard)
+        }
+
+        // 주소는 버튼 동작에만 쓰고 화면에는 표시하지 않는다.
+        val sourceBtn = pillButton("원문 열기", Palette.ACCENT) { openUrl(guide.url) }
+        sourceBtn.tag = "btn_guide_source"
+        sourceBtn.layoutParams = marginParams(top = 18)
+        content.addView(sourceBtn)
+        for ((label, url) in guide.links) {
+            val linkBtn = pillButton(label, Palette.SURFACE2, Palette.TEXT, Palette.BORDER, 13f) {
+                openUrl(url)
+            }
+            linkBtn.layoutParams = marginParams(top = 8)
+            content.addView(linkBtn)
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setView(scroll)
+            .setPositiveButton("닫기", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.window?.setBackgroundDrawable(
+                roundedBg(Palette.SURFACE, 18f, 1f, Palette.BORDER)
+            )
+        }
+        dialog.show()
+        val dm = resources.displayMetrics
+        dialog.window?.setLayout(
+            (dm.widthPixels * 0.94f).toInt(),
+            (dm.heightPixels * 0.86f).toInt()
+        )
+    }
+
+    private fun openUrl(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: Exception) {
+            toast("브라우저를 열지 못했어.")
+        }
     }
 
     private fun onOverlayToggle() {
